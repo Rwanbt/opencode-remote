@@ -1,9 +1,67 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { collect } from "./remote-ui.js";
+import { approve, collect } from "./remote-ui.js";
 
 const original = globalThis.fetch;
-afterEach(() => { globalThis.fetch = original; });
+const originalDocument = (globalThis as any).document;
+const originalLocalStorage = (globalThis as any).localStorage;
+afterEach(() => {
+  globalThis.fetch = original;
+  if (originalDocument === undefined) delete (globalThis as any).document;
+  else (globalThis as any).document = originalDocument;
+  if (originalLocalStorage === undefined) delete (globalThis as any).localStorage;
+  else (globalThis as any).localStorage = originalLocalStorage;
+});
+
+class FakeElement {
+  tagName: string;
+  children: FakeElement[] = [];
+  attributes = new Map<string, string>();
+  textContent = "";
+  id = "";
+  className = "";
+  value = "";
+  returnValue = "";
+  autoReturnValue = "allow";
+  onClose?: () => void;
+  constructor(tag: string) { this.tagName = tag.toUpperCase(); }
+  setAttribute(name: string, value: string) { this.attributes.set(name, value); }
+  append(...nodes: FakeElement[]) { this.children.push(...nodes); }
+  addEventListener(type: string, listener: () => void) {
+    if (type === "close") this.onClose = listener;
+  }
+  showModal() {
+    this.returnValue = this.autoReturnValue;
+    this.onClose?.();
+  }
+  remove() {}
+  set innerHTML(_value: string) { throw new Error("innerHTML must not be used"); }
+  get innerHTML() { return ""; }
+}
+
+function fakeDocument(returnValue = "allow") {
+  const elements: FakeElement[] = [];
+  const body = new FakeElement("body");
+  return {
+    body,
+    elements,
+    createElement(tag: string) {
+      const element = new FakeElement(tag);
+      element.autoReturnValue = returnValue;
+      elements.push(element);
+      return element;
+    },
+  };
+}
+
+function fakeStorage() {
+  const values = new Map<string, string>();
+  return {
+    values,
+    getItem(key: string) { return values.get(key) ?? null; },
+    setItem(key: string, value: string) { values.set(key, value); },
+  };
+}
 const bytes = Buffer.from("PSBC-test-only");
 const hash = createHash("sha256").update(bytes).digest("hex");
 const item = (id: string) => ({id, sourceHash: hash});
@@ -74,4 +132,95 @@ test("changing server while consent is pending discards the old bundle", async (
   expect(prompted).toEqual(["alpha"]);
   expect(result.plugins).toEqual([]);
   expect(Object.keys(result.accepted)).toEqual([]);
+});
+
+test("manifest details are passed to consent and displayed in the dialog", async () => {
+  const manifest = {
+    id: "alpha",
+    name: "Alpha Tools",
+    version: "1.2.3",
+    description: "Adds useful desktop tools",
+    contract: "1.19",
+  };
+  mock(["alpha"], () => ({...bundle("alpha"), manifest}));
+  const prompts: any[] = [];
+  const result = await collect(server, auth, read, (srv, id, digest, _current, details) => {
+    prompts.push({srv, id, digest, details});
+    return true;
+  }, yes);
+  expect(result.plugins.map(p => p.id)).toEqual(["alpha"]);
+  expect(prompts).toHaveLength(1);
+  expect(prompts[0].details).toEqual({
+    id: "alpha",
+    name: "Alpha Tools",
+    version: "1.2.3",
+    description: "Adds useful desktop tools",
+    contract: "1.19",
+  });
+
+  const doc = fakeDocument();
+  const storage = fakeStorage();
+  (globalThis as any).document = doc;
+  (globalThis as any).localStorage = storage;
+  expect(await approve(server, "alpha", prompts[0].digest, yes, prompts[0].details)).toBe(true);
+  const texts = doc.elements.map(e => e.textContent);
+  expect(texts).toContain("Charger cette extension ?");
+  expect(texts).toContain("Alpha Tools");
+  expect(texts).toContain("Identifiant : alpha");
+  expect(texts).toContain("Version : 1.2.3");
+  expect(texts).toContain("Contrat : 1.19");
+  expect(texts).toContain("Description : Adds useful desktop tools");
+  expect(texts).toContain(`Serveur : ${server}`);
+  expect(texts).toContain(prompts[0].digest);
+  expect(texts.some(t =>
+    t.includes("s'exécute sous forme précompilée sur l'hôte de plugins de Rune") &&
+    t.includes("sessions, serveur, fichiers, terminal, réseau, audio, secrets exposés par Rune") &&
+    t.includes("extensions de bureau de confiance")
+  )).toBe(true);
+});
+
+test("unchanged digest reuses consent and a changed digest prompts again", async () => {
+  const doc = fakeDocument();
+  const storage = fakeStorage();
+  (globalThis as any).document = doc;
+  (globalThis as any).localStorage = storage;
+  const details = {id: "alpha", name: "Alpha", version: "1.0.0", description: undefined, contract: "1.19"};
+  const first = "a".repeat(64);
+  const changed = "b".repeat(64);
+  const key = `rune.remote.consent:${JSON.stringify([server, "alpha"])}`;
+
+  expect(await approve(server, "alpha", first, yes, details)).toBe(true);
+  expect(doc.elements.filter(e => e.tagName === "DIALOG")).toHaveLength(1);
+  expect(storage.getItem(key)).toBe(first);
+
+  expect(await approve(server, "alpha", first, yes, details)).toBe(true);
+  expect(doc.elements.filter(e => e.tagName === "DIALOG")).toHaveLength(1);
+
+  expect(await approve(server, "alpha", changed, yes, details)).toBe(true);
+  expect(doc.elements.filter(e => e.tagName === "DIALOG")).toHaveLength(2);
+  expect(doc.elements.filter(e => e.tagName === "CODE").map(e => e.textContent))
+    .toEqual([first, changed]);
+  expect(storage.getItem(key)).toBe(changed);
+});
+
+test("HTML-special characters in manifest values render only as text", async () => {
+  const doc = fakeDocument();
+  (globalThis as any).document = doc;
+  (globalThis as any).localStorage = fakeStorage();
+  const hostile = `<img src=x onerror="alert('x')"><script>alert(1)</script>&"`;
+  const details = {
+    id: "alpha",
+    name: hostile,
+    version: `1.0.0-${hostile}`,
+    description: `Description ${hostile}`,
+    contract: "1.19",
+  };
+  expect(await approve(server, "alpha", "c".repeat(64), yes, details)).toBe(true);
+  const tags = doc.elements.map(e => e.tagName);
+  expect(tags).not.toContain("IMG");
+  expect(tags).not.toContain("SCRIPT");
+  const texts = doc.elements.map(e => e.textContent);
+  expect(texts).toContain(hostile);
+  expect(texts).toContain(`Version : 1.0.0-${hostile}`);
+  expect(texts).toContain(`Description : Description ${hostile}`);
 });
