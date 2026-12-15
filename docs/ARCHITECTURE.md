@@ -358,7 +358,7 @@ of `evaluateJavascript`.
   label, launcher, SDK levels), permissions allowlist, manifest flags, network security config,
   asset inventory (size+CRC for all files, SHA-256 for core files including wasm/snippets/licenses),
   dex string checks (no `evaluateJavascript`, expected bridge symbols and MIME strings).
-- **Release packaging**: `RELEASE=1 VERSION_CODE=… VERSION_NAME=… KEYSTORE=… KEY_ALIAS=… 
+- **Release packaging**: `RELEASE=1 VERSION_CODE=… VERSION_NAME=… KEYSTORE=… KEY_ALIAS=…
   KEYSTORE_PASS_FILE=… web/build.sh` builds release wasm, signs with the production key, verifies
   the APK and writes `app-version.json` next to the APK for the companion update check.
 - **Updating Rune**: `scripts/update-rune.sh <rev>` stashes the patched checkout, checks out the new
