@@ -146,6 +146,8 @@ Measure release-like builds with identical content, using SurfaceFlinger/gfx met
 
 - Known limitations:
 - Approved waivers (each with owner, date, rationale and release-note reference):
+  - STT/TTS via external plugin — owner waiver 2026-12-15, not a core release blocker; to be documented in release notes.
+  - Refresh/performance optimization — owner waiver 2026-12-15, measured FPS/raster figures to be listed as known limitations; #7 remains post-release work.
 - Blocking issues check (any unresolved critical crash, security defect, token leak, plugin consent bypass, stuck image requiring manual action, or missed performance gate without explicit owner waiver blocks the release): clear / blocked
 
 ## 10. Product owner manual validation and sign-off

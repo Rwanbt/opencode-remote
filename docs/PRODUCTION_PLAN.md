@@ -3,6 +3,11 @@
 Status: **pre-production**. No release candidate has been approved yet.
 Baseline: 2026-12-15. This plan covers the Android client in this repository, its PC companion and separately versioned UI plugins.
 
+Owner release decisions (2026-12-15):
+- The visible application name is **opencode rune remote**.
+- Speech-to-text and text-to-speech belong to an external plugin and are **not release blockers** for the core Android client.
+- Further refresh/performance optimization is **waived as a release blocker**; measured performance is recorded as a known limitation and remains tracked in #7 for post-release work.
+
 ## 1. Branch and release model
 
 | Ref | Purpose | Rules |
@@ -95,7 +100,7 @@ This is a release blocker until repeated runs are clean, including the historica
 - [ ] Refusal keeps the plugin disabled. Re-enabling or changing its files requires fresh consent. Tampered or unallowlisted bundles are rejected.
 - [ ] Verify the consent dialog shows manifest details and digest and explains that Rune manifests declare no per-plugin capability list, so the bundle runs precompiled with the shared plugin-host service privileges (sessions, server, files, terminal, network, audio, secrets).
 - [ ] Browser preview plugin in its own repository: approved version opens, page title/address/proportions are correct, repeated captures remain visible, and errors recover without restarting the app.
-- [ ] Audio: with a real speech-to-text and text-to-speech plugin, microphone permission is requested, capture works, playback works, and changing audio output or backgrounding does not crash. Verify plugin audio APIs and Android bridge end to end.
+- [ ] ~~Audio: with a real speech-to-text and text-to-speech plugin, microphone permission is requested, capture works, playback works, and changing audio output or backgrounding does not crash. Verify plugin audio APIs and Android bridge end to end.~~ **Waived by owner (2026-12-15)**: STT/TTS is provided by an external plugin and does not block the core release; keep as plugin integration work after release.
 
 ### E. Notifications, updates and Android lifecycle
 
@@ -119,7 +124,7 @@ This is a release blocker until repeated runs are clean, including the historica
 
 The complaint that triggered this gate is scrolling that does not feel smooth at the panel's refresh rate. Performance is measured on release-like builds, with the same content for before/after comparisons, using SurfaceFlinger/gfx metrics on both phones. Do not claim 120 Hz from a 60 Hz cap.
 
-Proposed acceptance thresholds, to be confirmed by the product owner before the release candidate is frozen:
+Proposed acceptance thresholds, to be confirmed by the product owner before the release candidate is frozen. **Owner waiver (2026-12-15): refresh/performance optimization does not block this release; the figures below stay as targets and recorded known limitations.**
 
 | Scenario | Mi 10 Pro (90 Hz) | Xiaomi 14 Ultra (120 Hz) |
 | --- | --- | --- |
@@ -130,7 +135,7 @@ Proposed acceptance thresholds, to be confirmed by the product owner before the 
 
 Required work before performance sign-off:
 
-- [ ] Close the gallery bottleneck on the Mi 10 Pro first. Last measured baseline on an earlier build: text about 66 fps, mixed 41–46 fps, gallery about 35 fps; this is below the 90 Hz gate. The SIMD change has not yet been shown to be an end-to-end win.
+- [ ] ~~Close the gallery bottleneck on the Mi 10 Pro first. Last measured baseline on an earlier build: text about 66 fps, mixed 41–46 fps, gallery about 35 fps; this is below the 90 Hz gate. The SIMD change has not yet been shown to be an end-to-end win.~~ **Waived as a release blocker by owner (2026-12-15).** Latest measurements: static session ~52 → ~60 fps after raster optimizations (raster 10.18 → 7.63 ms/frame); follow-up stays tracked in #7.
 - [ ] Remeasure both phones on the release candidate. Last known good 14 Ultra result was about 119 fps steady with 0.7% missed frames on an earlier WebGPU build, but it must be reconfirmed after current changes.
 - [ ] Verify CPU-canvas selection on Adreno 6xx and WebGPU on the recent GPU; verify slow-scroll fallback switches to CPU on next start. Both paths are tested, not only the best one.
 - [ ] Profile remaining CPU hotspots on a named-symbol build if targets are missed; keep fixes isolated and rerun identical content before/after.
@@ -156,12 +161,13 @@ Required work before performance sign-off:
 - [x] Investigate the remaining untraced blank-gallery case from the offline test. Explain whether it is a layout, cached empty payload, page restore or request-state bug; add a regression test before closing. (PR #16 fixed the request-state bug: reconnect only cleared `Failed`, leaving in-flight `Loading`/`Fetching` stuck blank; both are now cleared and 3 native reconnect tests pass, 2 failing before the fix. On-device offline cycles remain required in Phase 3.)
 - [ ] Execute all cases in section 4 on the latest accessible build, fixing failures through pull requests to `dev`. Do not mark a case passed from a debug/diagnostic build alone.
 - [ ] Complete the untested real-plugin audio flow and the still-unverified notification, update, consent, security and layout cases listed above.
+  - External STT/TTS audio flow: **waived by owner (2026-12-15)**, not a core release blocker.
 
 Progress note (2026-12-15, `dev` `296f17f`): consent privilege disclosure (#9), native task-watch encryption (#11), persistent WebView sign-in encryption (#13), and the blank-gallery fix (#16) are merged. The section 4 device matrix was not executed during this update: the Mi 10 Pro was locked in Doze and the Xiaomi 14 Ultra was disconnected. Real-plugin audio, notification/update lifecycle, layout/theme and on-device security checks remain open, so Phase 2 is not closed.
 
 ### Phase 3 — Performance and reliability sign-off
 
-- [ ] Meet or explicitly waive every performance gate in section 5 with measurements on both phones. A waiver requires the product owner's written acceptance and must be listed in release notes.
+- [x] Meet or explicitly waive every performance gate in section 5 with measurements on both phones. A waiver requires the product owner's written acceptance and must be listed in release notes. **Waived by the product owner on 2026-12-15 for this release; record the measured figures as known limitations and keep #7 open.**
 - [ ] Complete at least three clean offline/online cycles per phone with zero stuck images, including the previously blank gallery. Any occurrence blocks the release candidate.
 - [ ] Test a release build under poor network conditions, background/foreground transitions and after reboot.
 
