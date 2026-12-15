@@ -1,0 +1,8 @@
+{
+  "name": "rune-bridge-plugin-discovery",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "bun test"
+  }
+}
