@@ -1,0 +1,40 @@
+# OpenCode Remote
+
+An independent Android client for OpenCode. Your computer runs the session. Your phone displays Rune Web and sends input over HTTPS. This project is not an official OpenCode release.
+
+**Status: development preview.** The APK installs as `ai.opencode.remote.rune.dev` alongside older clients. It has been tested on a Xiaomi Mi 10 Pro and a Xiaomi 14 Ultra. Gallery scrolling and reconnect behavior are still being evaluated.
+
+## Build the Android preview
+
+Use Linux with Git, Bun, JDK 17, Android SDK platform 34 and build-tools 34.0.0, Rust 1.99.1 with the `wasm32-unknown-unknown` target, and `wasm-bindgen-cli` 0.2.129. Set `ANDROID_HOME` to the SDK directory. Authenticate `gh` to download the pinned Rune Web artifact. The build requires access to the upstream sources and artifact; `prepare-web.sh` checks the archive's SHA-256.
+
+From this repository root, use a fresh sibling checkout dedicated to the mobile build:
+
+```sh
+mkdir -p ../builds/rune-dev
+git clone https://github.com/anomalyco/opencode-rune.git ../rune-upstream
+git -C ../rune-upstream checkout --detach "$(sed -n 's/^RUNE_REV=//p' web/build.sh)"
+git -C ../rune-upstream apply "$PWD/web/rune-mobile.patch"
+bash web/build.sh
+adb install -r embedded/rune-dev.apk
+```
+
+The build patches its own Cargo checkout. It does not modify your installed desktop application. See [Android packaging](embedded/README.md) for signing and verification.
+
+## Desktop plugins
+
+See the [companion setup](companion/README.md) and [plugin discovery rules](bridge/README.md). To build the companion's local bytecode compiler:
+
+```sh
+cargo build --locked --manifest-path compiler/Cargo.toml --target-dir ../builds/rune-dev/target
+```
+
+Only pair with a server you trust. Review plugin permissions and the bundle fingerprint before loading plugins.
+
+## Tests
+
+Run `bun test` for the web, companion and bridge suites. The APK build runs `embedded/verify.sh`. In the patched Rune checkout, run `cargo test --locked -p session-view --lib reconnect_tests` for image retry behavior.
+
+## License
+
+See [LICENSE](LICENSE). Upstream Rune and third-party assets retain their respective licenses.
