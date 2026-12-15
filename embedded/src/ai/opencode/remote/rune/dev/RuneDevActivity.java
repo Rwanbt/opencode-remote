@@ -9,6 +9,10 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -153,6 +157,7 @@ public final class RuneDevActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        styleSystemBars();
         TaskWatchService.foreground = true;
         TaskWatch.unschedule(this);
         getSystemService(android.app.NotificationManager.class).cancelAll();
@@ -240,10 +245,36 @@ public final class RuneDevActivity extends Activity {
     }
 
 
+    /** Keeps the system bars dark to match the packaged dark Rune canvas. */
+    @SuppressWarnings("deprecation")
+    private void styleSystemBars() {
+        Window window = getWindow();
+        View decor = window.getDecorView();
+        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+        window.setStatusBarColor(Color.BLACK);
+        window.setNavigationBarColor(Color.BLACK);
+        if (Build.VERSION.SDK_INT >= 29) {
+            window.setStatusBarContrastEnforced(false);
+            window.setNavigationBarContrastEnforced(false);
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController controller = window.getInsetsController();
+            if (controller != null) {
+                controller.setSystemBarsAppearance(0, WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+            }
+        } else {
+            decor.setSystemUiVisibility(decor.getSystemUiVisibility()
+                    & ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                    & ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        }
+    }
+
     @Override
     @SuppressWarnings("deprecation")
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        styleSystemBars();
         WebView.setWebContentsDebuggingEnabled(false);
 
         web = new WebView(this);
@@ -272,6 +303,7 @@ public final class RuneDevActivity extends Activity {
         web.setWebViewClient(new LocalOriginClient(new EmbeddedAssets(getAssets()), this));
 
         setContentView(web);
+        styleSystemBars();
         web.loadUrl(pageUrl(this, getIntent()));
     }
 
