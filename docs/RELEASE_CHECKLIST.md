@@ -44,7 +44,7 @@ Record the command, commit and real result for each check. Do not mark a check p
 
 | Check | Command / location | Commit | Result | Evidence |
 | --- | --- | --- | --- | --- |
-| Public tests (web, bridge, companion) | `bun test` | | | |
+| Public tests (web, bridge, companion) and embedded credential tests | `bun test`, `embedded/test.sh` | | | |
 | Private/plugin test suites | plugin repositories | | | |
 | Shell syntax and whitespace checks | | | | |
 | Rune patches apply/reverse cleanly | `rune-mobile.patch`, `rune-engine.patch` | | | |
@@ -119,7 +119,7 @@ Measure release-like builds with identical content, using SurfaceFlinger/gfx met
 - No secrets in public tree or APK: yes / no
 - HTTPS-only transport and no plaintext fallback: yes / no
 - Origin-checked native bridge, no unintended JavaScript interface: yes / no
-- Safe plugin allowlist/path handling and consent capabilities: yes / no
+- Safe plugin allowlist/path handling and consent privileges disclosure: yes / no
 - Encrypted token at rest, absent from logs/crash/backup: yes / no
 - Signed, non-debuggable release: yes / no
 - Notes / evidence links:
