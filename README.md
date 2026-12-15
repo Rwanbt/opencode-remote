@@ -3,7 +3,7 @@
 An independent Android client for OpenCode. Your computer runs the session. Your phone displays Rune Web and sends input over HTTPS. This project is not an official OpenCode release.
 
 **Status: development preview.** The APK installs as `ai.opencode.remote.rune.dev` alongside older clients. It has been tested on a Xiaomi Mi 10 Pro and a Xiaomi 14 Ultra. Gallery scrolling and reconnect behavior are still being evaluated.
-See the [production readiness plan](docs/PRODUCTION_PLAN.md) for the branch policy, device acceptance matrix, performance gates and release reviews.
+See the [production readiness plan](docs/PRODUCTION_PLAN.md) for the branch policy, device acceptance matrix, performance gates and release reviews, and the [release checklist and report template](docs/RELEASE_CHECKLIST.md) for release-candidate and production sign-off.
 
 ## Build the Android preview
 
