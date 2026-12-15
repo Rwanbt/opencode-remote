@@ -1,4 +1,4 @@
-package ai.opencode.remote.rune.dev;
+package opencode.rune.remote;
 
 import android.Manifest;
 import android.app.Activity;
@@ -9,6 +9,10 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -18,15 +22,23 @@ import android.webkit.WebView;
  *
  * <p>Loads the app from the private packaged origin (EmbeddedAssets.ORIGIN, intercepted locally)
  * and lets it reach https OpenCode servers on the network. It holds no server address, token or
- * password of its own: credentials are only ever entered in the page's own sign-in form and kept
- * by the page's storage. This APK is a dev probe for ai.opencode.remote.rune.dev and does not
- * replace ai.opencode.remote.
+ * password of its own: credentials are only ever entered in the page's own sign-in form. The
+ * page's opt-in persistent credential is sealed through the origin-checked RuneNotify bridge
+ * (sealCredential/revealCredential) under a dedicated Android Keystore AES-GCM key; the bridge
+ * handles plaintext only transiently to seal or reveal it and never persists or logs it. This
+ * APK is the opencode rune remote Android shell (package opencode.rune.remote) and installs
+ * beside older ai.opencode.remote clients.
  */
 public final class RuneDevActivity extends Activity {
 
 
     private WebView web;
-    /** Narrow bridge for task notifications; accepted only from the packaged page. */
+
+    /** Dedicated Keystore alias for the page's opt-in sign-in credential (never the task-watch alias). */
+    private static final String SIGNIN_KEY_ALIAS = "signin-credentials";
+    private static final TaskWatchCrypto.KeyProvider SIGNIN_KEYS = new AndroidKeystoreKeyProvider(SIGNIN_KEY_ALIAS);
+
+    /** Narrow bridge for task notifications and origin-checked credential sealing; accepted only from the packaged page. */
     private final class Notify {
         // Read on the JavaBridge thread: must never wait for the UI thread, which would stall
         // the page (and scrolling) at every call.
@@ -60,6 +72,28 @@ public final class RuneDevActivity extends Activity {
         @android.webkit.JavascriptInterface
         public void busy(boolean value) {
             if (packaged()) running = value;
+        }
+
+        /**
+         * Seals a plaintext string into a versioned AES-GCM envelope. Origin-checked and
+         * fail-closed: returns null for any non-packaged caller or any error, and never logs
+         * plaintext.
+         */
+        @android.webkit.JavascriptInterface
+        public String sealCredential(String plaintext) {
+            if (!packaged() || plaintext == null) return null;
+            try { return TaskWatchCrypto.seal(plaintext, SIGNIN_KEYS.key()); } catch (Exception e) { return null; }
+        }
+
+        /**
+         * Opens a versioned AES-GCM envelope back to plaintext. Origin-checked and fail-closed:
+         * returns null for any non-packaged caller or any error, and never logs the envelope or
+         * its plaintext.
+         */
+        @android.webkit.JavascriptInterface
+        public String revealCredential(String envelope) {
+            if (!packaged() || envelope == null) return null;
+            try { return TaskWatchCrypto.open(envelope, SIGNIN_KEYS.key()); } catch (Exception e) { return null; }
         }
     }
 
@@ -124,6 +158,7 @@ public final class RuneDevActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        styleSystemBars();
         TaskWatchService.foreground = true;
         TaskWatch.unschedule(this);
         getSystemService(android.app.NotificationManager.class).cancelAll();
@@ -211,10 +246,36 @@ public final class RuneDevActivity extends Activity {
     }
 
 
+    /** Keeps the system bars dark to match the packaged dark Rune canvas. */
+    @SuppressWarnings("deprecation")
+    private void styleSystemBars() {
+        Window window = getWindow();
+        View decor = window.getDecorView();
+        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+        window.setStatusBarColor(Color.BLACK);
+        window.setNavigationBarColor(Color.BLACK);
+        if (Build.VERSION.SDK_INT >= 29) {
+            window.setStatusBarContrastEnforced(false);
+            window.setNavigationBarContrastEnforced(false);
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController controller = window.getInsetsController();
+            if (controller != null) {
+                controller.setSystemBarsAppearance(0, WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+            }
+        } else {
+            decor.setSystemUiVisibility(decor.getSystemUiVisibility()
+                    & ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                    & ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        }
+    }
+
     @Override
     @SuppressWarnings("deprecation")
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        styleSystemBars();
         WebView.setWebContentsDebuggingEnabled(false);
 
         web = new WebView(this);
@@ -243,6 +304,7 @@ public final class RuneDevActivity extends Activity {
         web.setWebViewClient(new LocalOriginClient(new EmbeddedAssets(getAssets()), this));
 
         setContentView(web);
+        styleSystemBars();
         web.loadUrl(pageUrl(this, getIntent()));
     }
 

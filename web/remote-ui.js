@@ -61,31 +61,86 @@ export async function collect(server, authorization, readBody, consent, current)
   // User interaction must not use up the network deadline for later plugins.
   for (const [id, {bundle, digest}] of pending) {
     if (!current()) break;
-    if (!await consent(server, id, digest, current) || !current()) continue;
+    const details = describeManifest(id, bundle);
+    if (!await consent(server, id, digest, current, details) || !current()) continue;
     accepted[id] = bundle.sourceHash;
     plugins.push(bundle);
   }
   return {plugins, accepted};
 }
 
-async function approve(server, id, digest, current) {
-  const key = `rune.remote.consent:${JSON.stringify([server, id])}`;
-  if (localStorage.getItem(key) === digest) return true;
-  const dialog = document.createElement("dialog");
+const textValue = value => typeof value === "string" && value.trim() ? value : null;
+
+export function describeManifest(id, bundle) {
+  const manifest = bundle?.manifest ?? {};
+  return {
+    id,
+    name: textValue(manifest.name) ?? id,
+    version: textValue(manifest.version),
+    description: textValue(manifest.description),
+    contract: textValue(manifest.contract) ?? textValue(bundle?.contract),
+  };
+}
+
+// All manifest and plugin-provided values are assigned with textContent, never parsed as HTML.
+export function createConsentDialog(doc, {server, id, digest, name, version, description, contract}) {
+  const dialog = doc.createElement("dialog");
   dialog.id = "extension";
   dialog.className = "box";
   dialog.setAttribute("aria-labelledby", "extension-title");
-  dialog.innerHTML = `<form method="dialog" tabindex="-1" autofocus>
-    <h2 id="extension-title">Charger cette extension ?</h2>
-    <strong></strong><p></p><p>Empreinte : <code></code></p>
-    <div class="actions">
-      <button class="quiet" value="cancel">Annuler</button>
-      <button value="allow">Charger</button>
-    </div>
-  </form>`;
-  dialog.querySelector("strong").textContent = id;
-  dialog.querySelector("p").textContent = server;
-  dialog.querySelector("code").textContent = digest.slice(0, 16);
+  const form = doc.createElement("form");
+  form.setAttribute("method", "dialog");
+  form.setAttribute("tabindex", "-1");
+  form.setAttribute("autofocus", "");
+  const title = doc.createElement("h2");
+  title.id = "extension-title";
+  title.textContent = "Charger cette extension ?";
+  const displayName = doc.createElement("strong");
+  displayName.textContent = name || id;
+  form.append(title, displayName);
+  const row = (label, value) => {
+    const p = doc.createElement("p");
+    p.textContent = `${label} : ${value}`;
+    form.append(p);
+    return p;
+  };
+  row("Identifiant", id);
+  if (version) row("Version", version);
+  if (contract) row("Contrat", contract);
+  if (description) row("Description", description);
+  row("Serveur", server);
+  const digestLabel = doc.createElement("p");
+  digestLabel.textContent = "Empreinte du paquet :";
+  const digestCode = doc.createElement("code");
+  digestCode.textContent = digest;
+  const warning = doc.createElement("p");
+  warning.className = "extension-warning";
+  warning.textContent = "Cette extension s'exécute sous forme précompilée sur l'hôte de plugins de Rune, avec les mêmes privilèges de services hôtes que toute extension Rune (sessions, serveur, fichiers, terminal, réseau, audio, secrets exposés par Rune). Ne chargez ici que des extensions de bureau de confiance que vous acceptez explicitement.";
+  const actions = doc.createElement("div");
+  actions.className = "actions";
+  const cancel = doc.createElement("button");
+  cancel.className = "quiet";
+  cancel.value = "cancel";
+  cancel.textContent = "Annuler";
+  const allow = doc.createElement("button");
+  allow.value = "allow";
+  allow.textContent = "Charger";
+  actions.append(cancel, allow);
+  form.append(digestLabel, digestCode, warning, actions);
+  dialog.append(form);
+  return dialog;
+}
+
+export async function approve(server, id, digest, current, details) {
+  const key = `rune.remote.consent:${JSON.stringify([server, id])}`;
+  if (localStorage.getItem(key) === digest) return true;
+  const dialog = createConsentDialog(document, {
+    server, id, digest,
+    name: details?.name ?? id,
+    version: details?.version,
+    description: details?.description,
+    contract: details?.contract,
+  });
   document.body.append(dialog);
   try {
     const closed = new Promise(resolve => dialog.addEventListener("close", resolve, {once:true}));

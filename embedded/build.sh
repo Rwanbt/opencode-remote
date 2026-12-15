@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the standalone isolated Rune dev WebView APK (ai.opencode.remote.rune.dev).
+# Builds the standalone isolated opencode rune remote WebView APK (opencode.rune.remote).
 #
 #   ANDROID_HOME=$HOME/android-toolchain/android-sdk ./build.sh
 #
@@ -31,7 +31,7 @@ VERSION_NAME=${VERSION_NAME:-}
 if [ "$RELEASE" = 1 ]; then
     : "${KEYSTORE:?RELEASE=1 requires KEYSTORE (production keystore path)}"
     : "${KEY_ALIAS:?RELEASE=1 requires KEY_ALIAS}"
-    OUT=${OUT:-rune-remote-${VERSION_NAME:-release}.apk}
+    OUT=${OUT:-opencode-rune-remote-${VERSION_NAME:-release}.apk}
 else
     KEYSTORE=${DEBUG_KEYSTORE:-$HOME/.android/debug.keystore}
     OUT=${OUT:-rune-dev.apk}

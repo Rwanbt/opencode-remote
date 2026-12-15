@@ -1,4 +1,4 @@
-package ai.opencode.remote.rune.dev;
+package opencode.rune.remote;
 
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -28,6 +28,36 @@ final class TaskWatch {
     static final String ALERT = "tasks-alerts";
     static final int JOB = 1223;
     private static final String PREFS = "task-watch";
+    private static final String KEY_ALIAS = "task-watch-credentials";
+    private static final TaskWatchCrypto.KeyProvider KEYS = new AndroidKeystoreKeyProvider(KEY_ALIAS);
+
+    private static final class SharedPrefs implements TaskWatchVault.Prefs {
+        private final SharedPreferences prefs;
+
+        SharedPrefs(SharedPreferences prefs) {
+            this.prefs = prefs;
+        }
+
+        @Override public String get(String key) {
+            return prefs.getString(key, null);
+        }
+
+        @Override public void update(String putKey, String putValue, String... removeKeys) {
+            SharedPreferences.Editor editor = prefs.edit().putString(putKey, putValue);
+            for (String key : removeKeys) editor.remove(key);
+            editor.commit();
+        }
+
+        @Override public void remove(String... keys) {
+            SharedPreferences.Editor editor = prefs.edit();
+            for (String key : keys) editor.remove(key);
+            editor.commit();
+        }
+    }
+
+    private static TaskWatchVault.Prefs store(Context c) {
+        return new SharedPrefs(c.getSharedPreferences(PREFS, Context.MODE_PRIVATE));
+    }
 
     final Context context;
     final String server;
@@ -42,13 +72,12 @@ final class TaskWatch {
     }
 
     static TaskWatch load(Context c) {
-        SharedPreferences p = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        String s = p.getString("server", null), a = p.getString("auth", null);
-        return s == null || a == null ? null : new TaskWatch(c, s, a);
+        TaskWatchVault.Credentials saved = TaskWatchVault.load(store(c), KEYS);
+        return saved == null ? null : new TaskWatch(c, saved.server, saved.auth);
     }
 
     static void configure(Context c, String server, String auth) {
-        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("server", server).putString("auth", auth).apply();
+        TaskWatchVault.save(store(c), KEYS, server, auth);
     }
 
     static void channels(Context c) {

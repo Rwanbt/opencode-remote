@@ -72,6 +72,12 @@
 #extension p { margin: 6px 0; }
 #extension strong { color: var(--fg); }
 #extension code { font-size: 12px; }
+#extension .extension-warning {
+  color: var(--fg);
+  border-left: 3px solid var(--border);
+  padding-left: 10px;
+  margin-top: 10px;
+}
 #extension .actions, #stay .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
 #extension button, #stay .actions button { flex: 1 1 105px; }
 @media (max-height: 440px) {
