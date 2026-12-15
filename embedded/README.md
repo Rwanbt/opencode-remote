@@ -27,10 +27,20 @@ inside an Android WebView. Package: `ai.opencode.remote.rune.dev` — it install
   AES-GCM envelope (`v1:<base64 IV>:<base64 ciphertext+tag>`, key alias `task-watch-credentials`).
   Legacy plaintext `server`/`auth` entries are migrated on load and removed; any decryption or
   parsing failure clears the stored credentials and disables task watching without crashing.
-  The WebView page's own `sessionStorage`/`localStorage` auth keys are separate and remain
-  app-private plaintext Web Storage (not Keystore-encrypted); `allowBackup=false` and disabled
-  remote debugging mitigate exposure, but encrypting those WebView credentials is still required
-  before production.
+- The WebView page's opt-in persistent credential (`opencode-rune.signin`, a JSON map keyed by
+  server) is sealed under a dedicated Android Keystore AES-GCM key (alias `signin-credentials`,
+  distinct from the task-watch alias) through the origin-checked `RuneNotify` bridge
+  (`sealCredential`/`revealCredential`), using the same `v1:<base64 IV>:<base64 ciphertext+tag>`
+  envelope as task-watch credentials. Only the sealed envelope is stored in Web Storage. Legacy
+  plaintext is migrated to a sealed envelope and removed on first read; any seal, reveal or parse
+  failure clears the key and never falls back to plaintext. Without the bridge (desktop, other
+  pages) the page keeps the original plaintext behavior, and every other `localStorage` key plus
+  all `sessionStorage` behavior is unchanged; sessionStorage is non-persistent Web Storage scoped
+  to the page session.
+  Audit note: the emitted `boot-auth.js` is rewritten at build time by `web/signin-vault.ts`;
+  the sealing logic lives in the unit-tested `web/signin-vault.js`, and the native methods reject
+  any caller whose main-frame URL is not the packaged `https://tauri.localhost` origin and never
+  log plaintext, envelopes or tokens.
 - Manifest: `INTERNET` and `CAMERA` (requested only when scanning a pairing QR code); `allowBackup=false`,
   `usesCleartextTraffic=false`, `exported` launcher activity, `adjustResize` for the composer,
   `configChanges` so rotation does not reload the Wasm. `network_security_config` keeps

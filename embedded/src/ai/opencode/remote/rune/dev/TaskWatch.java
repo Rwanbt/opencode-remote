@@ -10,8 +10,6 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.security.keystore.KeyGenParameterSpec;
-import android.security.keystore.KeyProperties;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -20,15 +18,9 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
-import java.security.GeneralSecurityException;
-import java.security.Key;
-import java.security.KeyStore;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Set;
-
-import javax.crypto.KeyGenerator;
-import javax.crypto.SecretKey;
 
 /** Shared task watching for the foreground service (live) and the periodic job (app closed). */
 final class TaskWatch {
@@ -37,29 +29,7 @@ final class TaskWatch {
     static final int JOB = 1223;
     private static final String PREFS = "task-watch";
     private static final String KEY_ALIAS = "task-watch-credentials";
-    private static final TaskWatchCrypto.KeyProvider KEYS = new AndroidKeystoreKeyProvider();
-
-    /** Key material is generated and used inside AndroidKeyStore only; never persisted by us. */
-    private static final class AndroidKeystoreKeyProvider implements TaskWatchCrypto.KeyProvider {
-        @Override public synchronized SecretKey key() throws Exception {
-            KeyStore store = KeyStore.getInstance("AndroidKeyStore");
-            store.load(null);
-            if (store.containsAlias(KEY_ALIAS)) {
-                Key key = store.getKey(KEY_ALIAS, null);
-                if (key instanceof SecretKey) return (SecretKey) key;
-                throw new GeneralSecurityException("unexpected task-watch key type");
-            }
-            KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
-            generator.init(new KeyGenParameterSpec.Builder(KEY_ALIAS,
-                    KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
-                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                    .setKeySize(256)
-                    .setRandomizedEncryptionRequired(true)
-                    .build());
-            return generator.generateKey();
-        }
-    }
+    private static final TaskWatchCrypto.KeyProvider KEYS = new AndroidKeystoreKeyProvider(KEY_ALIAS);
 
     private static final class SharedPrefs implements TaskWatchVault.Prefs {
         private final SharedPreferences prefs;

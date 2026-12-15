@@ -72,6 +72,7 @@ fi
 bun scripts/web-warm.mjs "$stage/app_bg.wasm" apps/web/warm.txt
 bun scripts/web-page.mjs "$stage"
 bun "$project/web/form.ts" "$stage"
+bun "$project/web/signin-vault.ts" "$stage"
 bun "$project/web/integrate.ts" "$stage"
 bun "$project/web/install-qr.ts" "$stage"
 WEB="$stage" RELEASE="$RELEASE" bash "$project/embedded/build.sh"
