@@ -1,0 +1,8 @@
+[package]
+name = "remote-psbc"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+rune-psychoscript = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232", default-features = false, features = ["compiler"] }
