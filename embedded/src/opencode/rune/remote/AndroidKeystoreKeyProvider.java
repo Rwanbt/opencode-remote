@@ -1,4 +1,4 @@
-package ai.opencode.remote.rune.dev;
+package opencode.rune.remote;
 
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;

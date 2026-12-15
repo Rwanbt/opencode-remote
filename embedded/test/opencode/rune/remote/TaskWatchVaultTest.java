@@ -1,4 +1,4 @@
-package ai.opencode.remote.rune.dev;
+package opencode.rune.remote;
 
 import java.security.GeneralSecurityException;
 import java.util.Base64;

@@ -1,4 +1,4 @@
-package ai.opencode.remote.rune.dev;
+package opencode.rune.remote;
 
 import android.app.job.JobParameters;
 import android.app.job.JobService;
