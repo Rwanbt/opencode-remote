@@ -1719,6 +1719,27 @@ index d42c200..6411b40 100644
  impl Folder {
      /// Language `lang`'s strings, parsed on first use; None when the plugin has no file for it.
      fn language(&self, lang: &str) -> Option<Catalog> {
+diff --git a/crates/opencode-ui/src/style.rs b/crates/opencode-ui/src/style.rs
+index fc73d96..4999619 100644
+--- a/crates/opencode-ui/src/style.rs
++++ b/crates/opencode-ui/src/style.rs
+@@ -220,6 +220,16 @@ pub fn set_pointer(hover_none: bool, touch: bool) {
+ /// The pointer can't hover this frame.
+ pub fn hover_none() -> bool { POINTER.get() != Pointer::Hover }
+ pub fn touch_controls() -> bool { POINTER.get() == Pointer::Touch }
++
++/// OpenCode Remote: keep picker lists visible until a touch user taps their search field.
++pub fn autofocus_picker_search() -> bool { !(cfg!(target_arch = "wasm32") && touch_controls()) }
++
++/// Without an explicit target Rune modals focus the first text field even when its edit is blurred.
++pub fn picker_title(title: El) -> El {
++    if autofocus_picker_search() { return title; }
++    title.key("picker-title").focusable(true).tab_index(-1).no_focus_ring().autofocus()
++}
++
+ pub fn set_safe_area(insets: [f32; 4]) { SAFE_AREA.set(insets); }
+ /// The window keeps its content clear of these and lets its surfaces (the shell's panel, a
+ /// sheet, the touch bar) run under them to the screen's edge. Zero off a phone.
 diff --git a/crates/session-view/src/images/cache/fetch.rs b/crates/session-view/src/images/cache/fetch.rs
 index e6a53ca..f892f66 100644
 --- a/crates/session-view/src/images/cache/fetch.rs
@@ -1917,7 +1938,7 @@ index e690567..5cb87ea 100644
          .gap(8.0)
          .child(
 diff --git a/crates/session-view/src/pickers/host.rs b/crates/session-view/src/pickers/host.rs
-index ebb2f29..1b4ef6b 100644
+index ebb2f29..2c0ff61 100644
 --- a/crates/session-view/src/pickers/host.rs
 +++ b/crates/session-view/src/pickers/host.rs
 @@ -296,7 +296,8 @@ pub trait PickerHost: ComposerHost {
@@ -1926,10 +1947,36 @@ index ebb2f29..1b4ef6b 100644
              menu::Effect::FocusModelSearch => {
 -                self.pickers_mut().search.focused = true;
 +                // OpenCode Remote: on phones the list opens first; tapping the search opens the keyboard.
-+                self.pickers_mut().search.focused = !(cfg!(target_arch = "wasm32") && crate::style::touch_controls());
++                self.pickers_mut().search.focused = opencode_ui::style::autofocus_picker_search();
                  self.composer_edit_mut().focused = false;
              }
              menu::Effect::Focus { key, ring, scroll_option } => {
+diff --git a/crates/session-view/src/pickers/manage.rs b/crates/session-view/src/pickers/manage.rs
+index 1bf19d7..fa396ff 100644
+--- a/crates/session-view/src/pickers/manage.rs
++++ b/crates/session-view/src/pickers/manage.rs
+@@ -203,10 +203,10 @@ const TITLE: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
+ const DESCRIPTION: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
+ 
+ impl super::Pickers {
+-    /// Opens Manage models with an empty search, its field taking the keys.
++    /// Opens Manage models with an empty search.
+     pub fn open_manage(&mut self) {
+         let mut search = TextEdit::new("");
+-        search.focused = true;
++        search.focused = opencode_ui::style::autofocus_picker_search();
+         self.manage = Some(Manage { search, collapsed: HashSet::new(), menu: None, paint: PaintTracker::default() });
+     }
+ 
+@@ -412,7 +412,7 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
+                 // title and its description, and Connect an integration at its end.
+                 .child(row().key("manage-models-header").w_full().pt(14.0).px(16.0).pb(8.0)
+                     .child(col().grow(1.0).shrink().gap(2.0)
+-                        .child(text(opencode_i18n::t!("dialog.model.manage")).font(TITLE).color(p.text))
++                        .child(opencode_ui::style::picker_title(text(opencode_i18n::t!("dialog.model.manage")).font(TITLE).color(p.text)))
+                         .child(text(opencode_i18n::t!("dialog.model.manage.description")).font(DESCRIPTION).color(p.muted)))
+                     .children(s.picker_model_actions().contains(&ModelAction::Connect).then(|| connect::<S>(p))))
+                 .child(search_row)
 diff --git a/crates/session-view/src/timeline/parts.rs b/crates/session-view/src/timeline/parts.rs
 index 38b67c3..248793b 100644
 --- a/crates/session-view/src/timeline/parts.rs
@@ -2132,3 +2179,55 @@ index 4fab5dc..e0f3184 100644
      for copied in events {
          let (event, done) = match copied {
              Copied::Progress(attempt, loaded) => (uploads::Event::Progress { attempt, loaded, now }, None),
+diff --git a/features/connect/src/lib.rs b/features/connect/src/lib.rs
+index c6df75b..5ea5560 100644
+--- a/features/connect/src/lib.rs
++++ b/features/connect/src/lib.rs
+@@ -489,7 +489,7 @@ fn open_with(host: &mut dyn ConnectHost, provider: Option<&str>, from_settings:
+             auth_host,
+             dir: dir.clone(),
+             scope,
+-            search: focused(""),
++            search: TextEdit::new(""),
+             active: None,
+             entry: TextEdit::new(""),
+             field: TextEdit::new(""),
+@@ -605,7 +605,9 @@ pub fn connect_event(host: &mut dyn ConnectHost, event: Event, tx: &mut Tx) {
+         view::enter_group(host);
+         let in_models = host.connect().dialog().and_then(|o| o.dialog.provider.as_ref()).is_some_and(|p| matches!(p.step, Step::Models));
+         if in_models {
+-            tx.focus("connect-models-search", false);
++            if opencode_ui::style::autofocus_picker_search() {
++                tx.focus("connect-models-search", false);
++            }
+         } else if host.connect().dialog().is_some_and(|o| o.dialog.provider.is_some() || o.dialog.group.is_some()) {
+             tx.focus("connect-focus-host", false);
+         }
+@@ -623,11 +625,11 @@ fn fresh_inputs(host: &mut dyn ConnectHost) {
+     open.field = focused(&value);
+     open.entry = focused("");
+     if in_models {
+-        open.search = focused("");
++        open.search = TextEdit::new("");
+         open.active = None;
+-    } else {
+-        open.search.focused = open.dialog.provider.is_none() && open.dialog.group.is_none();
+     }
++    open.search.focused = opencode_ui::style::autofocus_picker_search()
++        && (in_models || (open.dialog.provider.is_none() && open.dialog.group.is_none()));
+     open.menu = None;
+ }
+ 
+diff --git a/features/connect/src/view.rs b/features/connect/src/view.rs
+index 059c8f6..dc9e467 100644
+--- a/features/connect/src/view.rs
++++ b/features/connect/src/view.rs
+@@ -353,7 +353,7 @@ fn build_header_row(lead: El, remote: Option<El>, close: El) -> El {
+ 
+ fn build_picker_header(p: &Pal, close: El) -> El {
+     let copy = col().grow(1.0).shrink().gap(2.0)
+-        .child(text(opencode_i18n::t!("dialog.provider.title")).font(TITLE).color(p.text))
++        .child(opencode_ui::style::picker_title(text(opencode_i18n::t!("dialog.provider.title")).font(TITLE).color(p.text)))
+         .child(text(opencode_i18n::t!("dialog.provider.description")).font(DESCRIPTION).color(p.muted));
+     build_header_row(copy, None, close)
+ }
