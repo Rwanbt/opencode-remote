@@ -31,6 +31,9 @@ for file in "${tracked[@]}"; do
 done
 (( checked > 0 )) || { echo "error: no tracked shell scripts found" >&2; exit 1; }
 
+echo "==> embedded credential tests"
+bash embedded/test.sh
+
 echo "==> whitespace"
 if [[ -n "${BASE_REF:-}" ]]; then
   git diff --check "$BASE_REF"...HEAD
