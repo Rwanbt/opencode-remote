@@ -1,4 +1,4 @@
-package ai.opencode.remote.rune.dev;
+package opencode.rune.remote;
 
 import android.Manifest;
 import android.app.Activity;
@@ -26,7 +26,8 @@ import android.webkit.WebView;
  * page's opt-in persistent credential is sealed through the origin-checked RuneNotify bridge
  * (sealCredential/revealCredential) under a dedicated Android Keystore AES-GCM key; the bridge
  * handles plaintext only transiently to seal or reveal it and never persists or logs it. This
- * APK is a dev probe for ai.opencode.remote.rune.dev and does not replace ai.opencode.remote.
+ * APK is the opencode rune remote Android shell (package opencode.rune.remote) and installs
+ * beside older ai.opencode.remote clients.
  */
 public final class RuneDevActivity extends Activity {
 

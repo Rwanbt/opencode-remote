@@ -13,7 +13,7 @@ if [ -z "$SDK" ]; then
     exit 2
 fi
 BT=${BUILD_TOOLS:-$SDK/build-tools/34.0.0}
-PKG=ai.opencode.remote.rune.dev
+PKG=opencode.rune.remote
 STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
 
@@ -34,6 +34,7 @@ echo "== package / manifest =="
 grep -q "package: name='$PKG'" "$STAGE/badging.txt" || fail "package is not $PKG"
 grep -q "sdkVersion:'26'" "$STAGE/badging.txt" || fail "minSdk is not 26"
 grep -q "targetSdkVersion:'34'" "$STAGE/badging.txt" || fail "targetSdk is not 34"
+grep -q "application-label:'opencode rune remote'" "$STAGE/badging.txt" || fail "application label is not opencode rune remote"
 grep -q "launchable-activity: name='$PKG.RuneDevActivity'" "$STAGE/badging.txt" || fail "launcher activity missing"
 pass "package $PKG, $(grep '^package:' "$STAGE/badging.txt" | cut -d' ' -f3-), minSdk 26, targetSdk 34, launcher $PKG.RuneDevActivity"
 

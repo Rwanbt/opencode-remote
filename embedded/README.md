@@ -1,9 +1,9 @@
-# Rune dev · embedded Android shell (APK)
+# opencode rune remote · embedded Android shell (APK)
 
-Standalone, isolated diagnostic APK that runs the packaged **OpenCode (Rune) dev web build**
-inside an Android WebView. Package: `ai.opencode.remote.rune.dev` — it installs beside
-`ai.opencode.remote` and beside `ai.opencode.remote.probe`, shares nothing with them, and is
-**not** an OpenCode release. No Gradle, no Rust, no NDK: the same SDK-only pipeline as
+Standalone, isolated Android APK that runs the packaged **OpenCode (Rune) web build**
+inside an Android WebView. Package: `opencode.rune.remote` — it installs beside older
+`ai.opencode.remote` clients and development builds, shares nothing with them, and is
+an independent client, not an official OpenCode release. No Gradle, no Rust, no NDK: the same SDK-only pipeline as
 `../probe/build.sh` (aapt + d8 + zipalign + apksigner).
 
 ## What it does
@@ -102,9 +102,9 @@ Host crypto/migration test (no Android SDK needed):
 persistence, plaintext migration and fail-closed corruption/key-failure handling.
 
 - signature verifies (v2) and signer DN is the debug cert;
-- `aapt dump badging`: package `ai.opencode.remote.rune.dev`, versionCode 1,
-  versionName `0.0.1-dev`, minSdk 26, targetSdk 34, launcher
-  `ai.opencode.remote.rune.dev.RuneDevActivity`;
+- `aapt dump badging`: package `opencode.rune.remote`, versionCode 1001,
+  versionName `0.1.0`, minSdk 26, targetSdk 34, launcher
+  `opencode.rune.remote.RuneDevActivity`;
 - `INTERNET` and `CAMERA` (requested only when scanning a pairing QR code);
 - manifest booleans: `usesCleartextTraffic=false`, `allowBackup=false`,
   `hardwareAccelerated=true`; network config base cleartext false + loopback-only exception;
@@ -128,8 +128,8 @@ Launch:
 
 ```sh
 adb install -r rune-dev.apk
-adb shell am start -n ai.opencode.remote.rune.dev/.RuneDevActivity
-adb shell am start -n ai.opencode.remote.rune.dev/.RuneDevActivity --ez check true
+adb shell am start -n opencode.rune.remote/.RuneDevActivity
+adb shell am start -n opencode.rune.remote/.RuneDevActivity --ez check true
 ```
 
 QR: apply `web/rune-mobile.patch` in Rune upstream. Camera capture is restricted to video at the packaged origin. Local fallback: jsQR 1.4.0 (Apache-2.0, `web/vendor/jsQR.LICENSE`).
@@ -148,9 +148,9 @@ keytool -genkeypair -v -keystore ~/keys/rune-remote-release.jks -alias rune-remo
 Build (passwords from files with mode 600, or `KEYSTORE_PASS`/`KEY_PASS` env; never on the command line):
 
 ```sh
-RELEASE=1 VERSION_CODE=2 VERSION_NAME=0.2.0 \
+RELEASE=1 VERSION_CODE=1001 VERSION_NAME=0.1.0 \
 KEYSTORE=~/keys/rune-remote-release.jks KEY_ALIAS=rune-remote \
-KEYSTORE_PASS_FILE=~/keys/rune-remote.pass \
+KEYSTORE_PASS_FILE=~/keys/rune-remote.pass KEY_PASS_FILE=~/keys/rune-remote.pass \
 ANDROID_HOME=$HOME/android-toolchain/android-sdk web/build.sh
 ```
 

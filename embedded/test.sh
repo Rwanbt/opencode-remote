@@ -5,8 +5,8 @@ cd "$(dirname "$0")"
 OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
 javac --release 11 -encoding UTF-8 -Xlint:all,-options -Werror \
-    src/ai/opencode/remote/rune/dev/TaskWatchCrypto.java \
-    src/ai/opencode/remote/rune/dev/TaskWatchVault.java \
-    test/ai/opencode/remote/rune/dev/TaskWatchVaultTest.java \
+    src/opencode/rune/remote/TaskWatchCrypto.java \
+    src/opencode/rune/remote/TaskWatchVault.java \
+    test/opencode/rune/remote/TaskWatchVaultTest.java \
     -d "$OUT"
-java -cp "$OUT" ai.opencode.remote.rune.dev.TaskWatchVaultTest
+java -cp "$OUT" opencode.rune.remote.TaskWatchVaultTest

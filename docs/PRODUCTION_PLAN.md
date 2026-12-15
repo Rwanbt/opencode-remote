@@ -4,7 +4,8 @@ Status: **pre-production**. No release candidate has been approved yet.
 Baseline: 2026-12-15. This plan covers the Android client in this repository, its PC companion and separately versioned UI plugins.
 
 Owner release decisions (2026-12-15):
-- The visible application name is **opencode rune remote**.
+- The visible application name is **opencode rune remote**; the Android package is `opencode.rune.remote` (spaces are not permitted in Android package IDs).
+- Production version: **0.1.0**, versionCode **1001**; production APK signs with a new production key and replaces older `ai.opencode.remote` clients by uninstall/install (login must be redone).
 - Speech-to-text and text-to-speech belong to an external plugin and are **not release blockers** for the core Android client.
 - Further refresh/performance optimization is **waived as a release blocker**; measured performance is recorded as a known limitation and remains tracked in #7 for post-release work.
 

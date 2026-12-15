@@ -1,4 +1,4 @@
-package ai.opencode.remote.rune.dev;
+package opencode.rune.remote;
 
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
