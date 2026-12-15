@@ -1,0 +1,11 @@
+{
+  "name": "opencode-remote-companion",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts", "./server": "./src/index.ts" },
+  "main": "./src/index.ts",
+  "description": "PC companion OpenCode V2 server plugin exposing rune.remote-ui list/bundle RPCs for allowlisted Rune UI plugins.",
+  "scripts": {
+    "test": "bun test"
+  }
+}
