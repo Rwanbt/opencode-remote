@@ -102,8 +102,8 @@ Host crypto/migration test (no Android SDK needed):
 persistence, plaintext migration and fail-closed corruption/key-failure handling.
 
 - signature verifies (v2) and signer DN is the debug cert;
-- `aapt dump badging`: package `opencode.rune.remote`, versionCode 1001,
-  versionName `0.1.0`, minSdk 26, targetSdk 34, launcher
+- `aapt dump badging`: package `opencode.rune.remote`, versionCode 1002,
+  versionName `0.1.1`, minSdk 26, targetSdk 34, launcher
   `opencode.rune.remote.RuneDevActivity`;
 - `INTERNET` and `CAMERA` (requested only when scanning a pairing QR code);
 - manifest booleans: `usesCleartextTraffic=false`, `allowBackup=false`,
@@ -148,7 +148,7 @@ keytool -genkeypair -v -keystore ~/keys/rune-remote-release.jks -alias rune-remo
 Build (passwords from files with mode 600, or `KEYSTORE_PASS`/`KEY_PASS` env; never on the command line):
 
 ```sh
-RELEASE=1 VERSION_CODE=1001 VERSION_NAME=0.1.0 \
+RELEASE=1 VERSION_CODE=1002 VERSION_NAME=0.1.1 \
 KEYSTORE=~/keys/rune-remote-release.jks KEY_ALIAS=rune-remote \
 KEYSTORE_PASS_FILE=~/keys/rune-remote.pass \
 ANDROID_HOME=$HOME/android-toolchain/android-sdk web/build.sh
