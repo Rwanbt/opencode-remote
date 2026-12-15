@@ -29,22 +29,22 @@ index 6e6793235..b2667bfe0 100644
 +++ b/crates/rune-render/src/variant.rs
 @@ -146,15 +146,15 @@ const _: () = {
  };
- 
+
  /// Specialized fast-path `Kind::Image` WGSL (`src/shaders/image_fast.wgsl`).
 -#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux", any(test, feature = "test-hooks")))]
 +#[cfg(any(target_arch = "wasm32", target_os = "windows", target_os = "android", target_os = "linux", any(test, feature = "test-hooks")))]
  pub fn image_fast_wgsl() -> &'static str { super::uber_wgsl::IMAGE_FAST }
- 
+
  /// Write-only flat opaque `Kind::Rect` WGSL (`src/shaders/rect_opaque.wgsl`).
 -#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux", any(test, feature = "test-hooks")))]
 +#[cfg(any(target_arch = "wasm32", target_os = "windows", target_os = "android", target_os = "linux", any(test, feature = "test-hooks")))]
  pub fn rect_opaque_wgsl() -> &'static str { super::uber_wgsl::RECT_OPAQUE }
- 
+
  /// Fast solid and circular-rounded `Kind::Rect` WGSL (`src/shaders/rect_fast.wgsl`).
 -#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux", any(test, feature = "test-hooks")))]
 +#[cfg(any(target_arch = "wasm32", target_os = "windows", target_os = "android", target_os = "linux", any(test, feature = "test-hooks")))]
  pub fn rect_fast_wgsl() -> &'static str { super::uber_wgsl::RECT_FAST }
- 
+
  /// Whether Vulkan pinned pipelines compile asynchronously for this adapter (hardware Vulkan on
 diff --git a/crates/rune-render/src/variant/pinned.rs b/crates/rune-render/src/variant/pinned.rs
 index dcf2830aa..1552bc3b7 100644
@@ -52,7 +52,7 @@ index dcf2830aa..1552bc3b7 100644
 +++ b/crates/rune-render/src/variant/pinned.rs
 @@ -19,6 +19,13 @@ use std::sync::{
  use std::thread::JoinHandle;
- 
+
  use super::super::Renderer;
 +#[cfg(target_arch = "wasm32")]
 +use super::{
@@ -75,11 +75,11 @@ index dcf2830aa..1552bc3b7 100644
 +        }
          self.pinned = Some(Vec::new());
      }
- 
+
 @@ -700,6 +712,29 @@ fn make_pinned_vulkan(
      Some(if pinned.iter().any(Option::is_some) { pinned } else { Vec::new() })
  }
- 
+
 +/// The rectangle and image fast paths for a page's WebGPU device. A phone's GPU is fill-bound at
 +/// its full resolution: without these, every pixel of the window's plain surfaces runs the whole
 +/// general shader, blended. WebGPU compiles in the browser's GPU process and hands the pipeline
@@ -235,7 +235,7 @@ index a62ad6d85..c82087092 100644
      const { canvas, events, h } = setup();
      const before = 'a\r\nb\r\nc';
 diff --git a/crates/rune/src/render/cpu_boot/blend.rs b/crates/rune/src/render/cpu_boot/blend.rs
-index ab854504a..cdf68969c 100644
+index ab854504a..435d58aa9 100644
 --- a/crates/rune/src/render/cpu_boot/blend.rs
 +++ b/crates/rune/src/render/cpu_boot/blend.rs
 @@ -1,13 +1,15 @@
@@ -255,6 +255,17 @@ index ab854504a..cdf68969c 100644
  #[cfg(target_arch = "x86_64")]
  mod x86;
  #[cfg(test)]
+@@ -82,7 +84,9 @@ pub(super) fn over_rgba(p: &mut [u8], c: [f32; 4]) {
+         let packed = _mm_packus_epi16(_mm_packs_epi32(bytes, zero), zero);
+         p[..4].copy_from_slice(&_mm_cvtsi128_si32(packed).to_ne_bytes());
+     }
+-    #[cfg(not(target_arch = "x86_64"))]
++    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
++    wasm::over_rgba_px(p, c);
++    #[cfg(not(any(target_arch = "x86_64", all(target_arch = "wasm32", target_feature = "simd128"))))]
+     lanes::scalar::over_rgba_px(p, c);
+ }
+
 diff --git a/crates/rune/src/render/cpu_boot/blend/lanes.rs b/crates/rune/src/render/cpu_boot/blend/lanes.rs
 index 8711178af..1ee985458 100644
 --- a/crates/rune/src/render/cpu_boot/blend/lanes.rs
@@ -410,10 +421,10 @@ index 8711178af..1ee985458 100644
      if done < n {
 diff --git a/crates/rune/src/render/cpu_boot/blend/wasm.rs b/crates/rune/src/render/cpu_boot/blend/wasm.rs
 new file mode 100644
-index 000000000..0c8d15a52
+index 000000000..e1ffcd5b8
 --- /dev/null
 +++ b/crates/rune/src/render/cpu_boot/blend/wasm.rs
-@@ -0,0 +1,170 @@
+@@ -0,0 +1,191 @@
 +//! `wasm32` simd128 (4-pixel) row blend kernels: `neon.rs`, lane for lane, for the page's CPU canvas.
 +
 +#![allow(unsafe_code)]
@@ -494,6 +505,27 @@ index 000000000..0c8d15a52
 +        blend_ch(sa, channel_of(px, 24), keep),
 +    );
 +    store(p, out);
++}
++
++/// One premultiplied RGBA pixel `c` blended over four B, G, R, A bytes, matching
++/// scalar `over_rgba_px` bit for bit.
++pub(super) fn over_rgba_px(p: &mut [u8], c: [f32; 4]) {
++    let cv = floats(&c);
++    let s = steps(i32x4_shuffle::<2, 1, 0, 3>(cv, cv));
++    let sa = f32x4_extract_lane::<3>(s);
++    let keep = f32x4_splat(1.0 - sa / 255.0);
++    let u = u32::from_ne_bytes([p[0], p[1], p[2], p[3]]);
++    let d = f32x4_convert_i32x4(i32x4(
++        (u & 0xff) as i32,
++        ((u >> 8) & 0xff) as i32,
++        ((u >> 16) & 0xff) as i32,
++        (u >> 24) as i32,
++    ));
++    let r = clamp255(f32x4_add(s, f32x4_mul(d, keep)));
++    let bytes = v128_and(f32x4_add(r, f32x4_splat(MAGIC)), u32x4_splat(0xff));
++    let n16 = i16x8_narrow_i32x4(bytes, i32x4_splat(0));
++    let n8 = u8x16_narrow_i16x8(n16, n16);
++    p.copy_from_slice(&(i32x4_extract_lane::<0>(n8) as u32).to_ne_bytes());
 +}
 +
 +pub(super) fn over_row_wasm(row: &mut [u8], px: [u8; 4]) {
@@ -585,3 +617,284 @@ index 000000000..0c8d15a52
 +    drawn
 +}
 \ No newline at end of file
+diff --git a/crates/rune/src/render/cpu_boot/raster.rs b/crates/rune/src/render/cpu_boot/raster.rs
+index d48834caf..90cc10bc3 100644
+--- a/crates/rune/src/render/cpu_boot/raster.rs
++++ b/crates/rune/src/render/cpu_boot/raster.rs
+@@ -402,6 +402,11 @@ impl Painter<'_, '_> {
+             let py = y as f32 + 0.5;
+             let row_alpha = seg.row_alpha(clip, py);
+             if row_alpha <= 0.0 { continue; }
++            let zero_inset = if kind == Kind::Inset {
++                self.inset_sharp_zero_span(i, py, r)
++            } else {
++                (r[2], r[2])
++            };
+             let (whole, (ia, ib)) = (seg.whole, seg.solid);
+             let c = if gradient_row {
+                 let t = ((py - i.rect[1]) / i.rect[3].max(1.0)).clamp(0.0, 1.0);
+@@ -410,7 +415,10 @@ impl Painter<'_, '_> {
+             let span_c = if row_alpha == 1.0 { c } else { c.map(|v| v * row_alpha) };
+             if kind == Kind::Radial && shade::linear_row_outside(i, py, r[0] as f32 + 0.5, r[2] as f32 - 0.5) { continue; }
+             for (va, vb) in seg.vis.iter() {
+-                for x in va..ia.clamp(va, vb) { self.pixel(i, kind, clip, whole, row_alpha, x, y); }
++                for x in va..ia.clamp(va, vb) {
++                    if zero_inset.0 <= x && x < zero_inset.1 { continue; }
++                    self.pixel(i, kind, clip, whole, row_alpha, x, y);
++                }
+                 if kind == Kind::Radial {
+                     // A gradient's colour moves along the span; only its coverage is whole there.
+                     for x in ia.max(va)..ib.min(vb) {
+@@ -422,7 +430,10 @@ impl Painter<'_, '_> {
+                 } else {
+                     self.put_span(ia.max(va), ib.min(vb), y, span_c);
+                 }
+-                for x in ib.clamp(va, vb)..vb { self.pixel(i, kind, clip, whole, row_alpha, x, y); }
++                for x in ib.clamp(va, vb)..vb {
++                    if zero_inset.0 <= x && x < zero_inset.1 { continue; }
++                    self.pixel(i, kind, clip, whole, row_alpha, x, y);
++                }
+             }
+         }
+         self.segs = segs;
+diff --git a/crates/rune/src/render/cpu_boot/raster/shadow_spans.rs b/crates/rune/src/render/cpu_boot/raster/shadow_spans.rs
+index 777b34c65..cc27c0938 100644
+--- a/crates/rune/src/render/cpu_boot/raster/shadow_spans.rs
++++ b/crates/rune/src/render/cpu_boot/raster/shadow_spans.rs
+@@ -118,6 +118,42 @@ impl ShadowHole {
+ }
+
+ impl Painter<'_, '_> {
++    /// Pixel-centre range on row `py` where a sharp `Kind::Inset` is provably zero: outer
++    /// `box_cov == 1` and inner `lit == 1`, so `shade::boxes` returns `[0.0; 4]` and the
++    /// caller would skip it after evaluating per-pixel. Conservative and confined to the
++    /// finite, non-negative-radius sharp path; otherwise returns an empty range.
++    pub(super) fn inset_sharp_zero_span(&self, i: &Instance, py: f32, r: [u32; 4]) -> (u32, u32) {
++        let empty = (r[2], r[2]);
++        if !(i.params[2] < shader_consts::INSET_SHARP_SIGMA) || !i.params[2].is_finite() {
++            return empty;
++        }
++        if !(i.rect[2] > 0.0
++            && i.rect[3] > 0.0
++            && i.rect.iter().all(|v| v.is_finite())
++            && i.params[0].is_finite()
++            && i.uv[0].is_finite()
++            && i.uv[1].is_finite()
++            && i.radii.iter().all(|v| v.is_finite() && *v >= 0.0)
++            && i.fill.iter().all(|v| v.is_finite()))
++        {
++            return empty;
++        }
++        let half = [i.rect[2] * 0.5, i.rect[3] * 0.5];
++        let center = [i.rect[0] + half[0], i.rect[1] + half[1]];
++        let edges = [i.rect[0], i.rect[1], i.rect[0] + i.rect[2], i.rect[1] + i.rect[3]];
++        let spread = i.params[0];
++        let ih = [(half[0] - spread).max(0.0), (half[1] - spread).max(0.0)];
++        let radii = i.radii.map(|v| (v - spread).max(0.0));
++        let ic = [center[0] + i.uv[0], center[1] + i.uv[1]];
++        let iedges = [ic[0] - ih[0], ic[1] - ih[1], ic[0] + ih[0], ic[1] + ih[1]];
++        if !iedges.iter().all(|v| v.is_finite()) {
++            return empty;
++        }
++        let outer = Solid { edges, radii: i.radii, inset: 0.5 + ulp_pad(edges) };
++        let inner = Solid { edges: iedges, radii, inset: 0.5 + ulp_pad(iedges) };
++        centres(intersect(outer.span(py), inner.span(py)), r[0], r[2])
++    }
++
+     /// A `KIND_SHADOW`, its y samples taken once a row and each column's sum once for every row
+     /// that samples the same (all but the rows near its corners), so a pixel costs a blend.
+     /// When a cutout hole (`uv[2] > 0`) is present, hole interiors strictly beyond the AA ring
+diff --git a/crates/rune/src/render/cpu_boot/shade/shadow.rs b/crates/rune/src/render/cpu_boot/shade/shadow.rs
+index cc45511e1..e719583f3 100644
+--- a/crates/rune/src/render/cpu_boot/shade/shadow.rs
++++ b/crates/rune/src/render/cpu_boot/shade/shadow.rs
+@@ -92,7 +92,11 @@ pub(in crate::render::cpu_boot) struct ShadowRow {
+     /// The row's centre relative to the shadow's centre.
+     y: f32,
+     py: f32,
+-    samples: [(f32, f32, f32); shader_consts::SHADOW_SAMPLES],
++    /// Per-sample horizontal spans and Gaussian weights, structure-of-arrays so the
++    /// wasm SIMD sum can load four lanes directly.
++    left: [f32; shader_consts::SHADOW_SAMPLES],
++    right: [f32; shader_consts::SHADOW_SAMPLES],
++    gain: [f32; shader_consts::SHADOW_SAMPLES],
+     step: f32,
+     half: [f32; 2],
+     sigma: f32,
+@@ -110,10 +114,10 @@ impl ShadowRow {
+     /// What a pixel's sum depends on besides its `x`: rows that share it share every column's.
+     pub(in crate::render::cpu_boot) fn key(&self) -> [u32; shader_consts::SHADOW_SAMPLES * 3 + 1] {
+         let mut k = [self.step.to_bits(); shader_consts::SHADOW_SAMPLES * 3 + 1];
+-        for (n, &(l, r, g)) in self.samples.iter().enumerate() {
+-            k[n * 3] = l.to_bits();
+-            k[n * 3 + 1] = r.to_bits();
+-            k[n * 3 + 2] = g.to_bits();
++        for n in 0..shader_consts::SHADOW_SAMPLES {
++            k[n * 3] = self.left[n].to_bits();
++            k[n * 3 + 1] = self.right[n].to_bits();
++            k[n * 3 + 2] = self.gain[n].to_bits();
+         }
+         k
+     }
+@@ -162,12 +166,77 @@ impl ShadowRow {
+         if x.abs() <= self.mid.0 {
+             return self.mid.1;
+         }
+-        let mut v = 0.0;
+-        for &(left, right, g) in &self.samples {
+-            let sx =
+-                (0.5 + 0.5 * erf((x + left) * self.k)) - (0.5 + 0.5 * erf((x - right) * self.k));
+-            v += sx * g * self.step;
++        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
++        {
++            return self.sum_wasm(x);
++        }
++        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
++        {
++            let mut v = 0.0;
++            for n in 0..shader_consts::SHADOW_SAMPLES {
++                let left = self.left[n];
++                let right = self.right[n];
++                let sx = (0.5 + 0.5 * erf((x + left) * self.k))
++                    - (0.5 + 0.5 * erf((x - right) * self.k));
++                v += sx * self.gain[n] * self.step;
++            }
++            v
+         }
++    }
++}
++
++#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
++#[inline(always)]
++fn erf4(x: std::arch::wasm32::v128) -> std::arch::wasm32::v128 {
++    use std::arch::wasm32::*;
++    let zero = f32x4_splat(0.0);
++    let one = f32x4_splat(1.0);
++    let neg = f32x4_splat(-1.0);
++    let s = v128_or(v128_and(f32x4_gt(x, zero), one), v128_and(f32x4_lt(x, zero), neg));
++    let a = f32x4_abs(x);
++    let ge = f32x4_ge(a, f32x4_splat(5.5));
++    let [a1, a2, a3] = shader_consts::ERF_POLY;
++    let aa = f32x4_mul(a, a);
++    let p = f32x4_mul(f32x4_splat(a3), aa);
++    let t1 = f32x4_add(f32x4_splat(a2), p);
++    let t2 = f32x4_mul(t1, a);
++    let t3 = f32x4_add(f32x4_splat(a1), t2);
++    let t4 = f32x4_mul(t3, a);
++    let r = f32x4_add(one, t4);
++    let r2 = f32x4_mul(r, r);
++    let r4 = f32x4_mul(r2, r2);
++    let res = f32x4_sub(s, f32x4_div(s, r4));
++    v128_or(v128_and(res, ge), v128_and(s, v128_xor(ge, u32x4_splat(u32::MAX))))
++}
++
++#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
++impl ShadowRow {
++    #[inline]
++    fn sum_wasm(&self, x: f32) -> f32 {
++        use std::arch::wasm32::*;
++        // SAFETY: SHADOW_SAMPLES is 4 lanes; wasm loads need no alignment.
++        let (left, right, gain) = unsafe {
++            (
++                v128_load(self.left.as_ptr().cast()),
++                v128_load(self.right.as_ptr().cast()),
++                v128_load(self.gain.as_ptr().cast()),
++            )
++        };
++        let xv = f32x4_splat(x);
++        let k = f32x4_splat(self.k);
++        let el = erf4(f32x4_mul(f32x4_add(xv, left), k));
++        let er = erf4(f32x4_mul(f32x4_sub(xv, right), k));
++        let half = f32x4_splat(0.5);
++        let sx = f32x4_sub(
++            f32x4_add(half, f32x4_mul(half, el)),
++            f32x4_add(half, f32x4_mul(half, er)),
++        );
++        let terms = f32x4_mul(f32x4_mul(sx, gain), f32x4_splat(self.step));
++        let mut v = 0.0;
++        v += f32x4_extract_lane::<0>(terms);
++        v += f32x4_extract_lane::<1>(terms);
++        v += f32x4_extract_lane::<2>(terms);
++        v += f32x4_extract_lane::<3>(terms);
+         v
+     }
+ }
+@@ -179,7 +248,9 @@ fn shadow_row_for(y: f32, py: f32, half: [f32; 2], sigma: f32, radii: [f32; 4])
+         return ShadowRow {
+             y,
+             py,
+-            samples: [(0.0, 0.0, 0.0); shader_consts::SHADOW_SAMPLES],
++            left: [0.0; shader_consts::SHADOW_SAMPLES],
++            right: [0.0; shader_consts::SHADOW_SAMPLES],
++            gain: [0.0; shader_consts::SHADOW_SAMPLES],
+             step: 0.0,
+             half: [0.0, 0.0],
+             sigma,
+@@ -196,7 +267,9 @@ fn shadow_row_for(y: f32, py: f32, half: [f32; 2], sigma: f32, radii: [f32; 4])
+         return ShadowRow {
+             y,
+             py,
+-            samples: [(0.0, 0.0, 0.0); shader_consts::SHADOW_SAMPLES],
++            left: [0.0; shader_consts::SHADOW_SAMPLES],
++            right: [0.0; shader_consts::SHADOW_SAMPLES],
++            gain: [0.0; shader_consts::SHADOW_SAMPLES],
+             step: 0.0,
+             half,
+             sigma,
+@@ -207,30 +280,33 @@ fn shadow_row_for(y: f32, py: f32, half: [f32; 2], sigma: f32, radii: [f32; 4])
+         };
+     }
+     let mut s = start + step * 0.5;
+-    let samples = std::array::from_fn(|_| {
++    let mut left = [0.0f32; shader_consts::SHADOW_SAMPLES];
++    let mut right = [0.0f32; shader_consts::SHADOW_SAMPLES];
++    let mut gain = [0.0f32; shader_consts::SHADOW_SAMPLES];
++    for n in 0..shader_consts::SHADOW_SAMPLES {
+         let at = s;
+         s += step;
+-        let (left, right) = shadow_span(y - at, radii, half);
+-        (left, right, gaussian(at, sigma))
+-    });
++        let (l, r) = shadow_span(y - at, radii, half);
++        left[n] = l;
++        right[n] = r;
++        gain[n] = gaussian(at, sigma);
++    }
+     let k = 0.5f32.sqrt() / sigma;
+     // `erf` is exactly ±1 from 5.5 out; `(x + left) * k` and `(x - right) * k` must reach it for every sample.
+-    let reach = samples
+-        .iter()
+-        .map(|s| s.0.min(s.1))
++    let reach = (0..shader_consts::SHADOW_SAMPLES)
++        .map(|n| left[n].min(right[n]))
+         .fold(f32::INFINITY, f32::min)
+         - 5.5 / k;
+     let mut v = 0.0;
+-    for &(_, _, g) in &samples {
+-        v += 1.0 * g * step;
++    for n in 0..shader_consts::SHADOW_SAMPLES {
++        v += 1.0 * gain[n] * step;
+     }
+     // Shrunk by a part in a million, so rounding in `x ± reach` can't land a pixel short of 5.5.
+     let mid = (reach - reach.abs() * 1e-6 - 1e-3, v);
+     // Beyond `max(left, right) + 5.5 / k` (and strictly past `half[0]` so `inside` is false),
+     // every sample's erf pair cancels to exact `0.0`.
+-    let max_extent = samples
+-        .iter()
+-        .map(|s| s.0.max(s.1))
++    let max_extent = (0..shader_consts::SHADOW_SAMPLES)
++        .map(|n| left[n].max(right[n]))
+         .fold(half[0], f32::max)
+         + 5.5 / k;
+     let zero_reach = if max_extent.is_finite() {
+@@ -241,7 +317,9 @@ fn shadow_row_for(y: f32, py: f32, half: [f32; 2], sigma: f32, radii: [f32; 4])
+     ShadowRow {
+         y,
+         py,
+-        samples,
++        left,
++        right,
++        gain,
+         step,
+         half,
+         sigma,
