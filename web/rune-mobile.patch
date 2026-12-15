@@ -481,6 +481,27 @@ index 0000000..30a3543
 +fn short(hash: &str) -> &str {
 +    hash.get(..12).unwrap_or(hash)
 +}
+diff --git a/apps/desktop/src/session/events/incoming.rs b/apps/desktop/src/session/events/incoming.rs
+index 57db11a..51d3c7c 100644
+--- a/apps/desktop/src/session/events/incoming.rs
++++ b/apps/desktop/src/session/events/incoming.rs
+@@ -206,6 +206,7 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
+             s.pump_outbox();
+             crate::session_viewed::connected(s);
+             s.stream_back();
++            s.composer_ext.attach.store.reconnected();
+             s.check_sends();
+             s.reconnected_starts(tx);
+             s.resync_view();
+@@ -222,6 +223,8 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
+         // The first open: the link was never down, but the health poll can stand down now.
+         Incoming::Opened => {
+             reconnect::back(s);
++            // A page restored from its saved copy may have asked for pictures before this.
++            s.composer_ext.attach.store.reconnected();
+             crate::inbox_model::retry_failed_archived(s);
+             let active_server = crate::servers::runtime::active(s).clone();
+             reconnect::note_server_version(s, &active_server);
 diff --git a/apps/desktop/src/shell/view/composer.rs b/apps/desktop/src/shell/view/composer.rs
 index 58ea9ef..087cbb2 100644
 --- a/apps/desktop/src/shell/view/composer.rs
@@ -1698,6 +1719,153 @@ index d42c200..6411b40 100644
  impl Folder {
      /// Language `lang`'s strings, parsed on first use; None when the plugin has no file for it.
      fn language(&self, lang: &str) -> Option<Catalog> {
+diff --git a/crates/session-view/src/images/cache/fetch.rs b/crates/session-view/src/images/cache/fetch.rs
+index e6a53ca..f892f66 100644
+--- a/crates/session-view/src/images/cache/fetch.rs
++++ b/crates/session-view/src/images/cache/fetch.rs
+@@ -137,6 +137,9 @@ pub struct Media {
+     pub(in crate::images) state: Arc<Mutex<FxHashMap<String, Fetched>>>,
+     pub(in crate::images) landed: Arc<AtomicBool>,
+     version: Arc<AtomicU64>,
++    /// Bumped when the server answers again: a read that began before and failed says nothing
++    /// about the new connection, so it is forgotten rather than kept as `Failed`.
++    link: Arc<AtomicU64>,
+     #[cfg(target_arch = "wasm32")]
+     visibility: Arc<Mutex<VisibilityMode>>,
+ }
+@@ -194,16 +197,17 @@ impl Media {
+ 
+         #[cfg(target_arch = "wasm32")]
+         {
+-            let (state, landed, version, visibility, hash) = (
++            let (state, landed, version, link, visibility, hash) = (
+                 self.state.clone(),
+                 self.landed.clone(),
+                 self.version.clone(),
++                self.link.clone(),
+                 self.visibility.clone(),
+                 hash.to_owned(),
+             );
+             let wake = waker.cloned().unwrap_or_else(|| Arc::new(|| {}));
+             rune::task::spawn("opencode-media", move || {
+-                fetch_into_state_web(&fetch, hash, &state, &landed, &version, &visibility, &wake);
++                fetch_into_state_web(&fetch, hash, &state, &landed, &version, &link, &visibility, &wake);
+             })
+             .ok();
+             Fetched::Loading
+@@ -235,6 +239,22 @@ impl Media {
+         }
+     }
+ 
++    /// The server answers again: reads that failed while it was away are asked for anew the next
++    /// time their image is drawn (`get` answers a kept `Failed` forever).
++    pub(in crate::images) fn forget_failed(&self) {
++        self.link.fetch_add(1, Ordering::AcqRel);
++        let cleared = {
++            let mut state = self.lock_state();
++            let before = state.len();
++            state.retain(|_, v| !matches!(v, Fetched::Failed(_)));
++            state.len() != before
++        };
++        if cleared {
++            self.bump_version();
++            self.landed.store(true, Ordering::Release);
++        }
++    }
++
+     pub(in crate::images) fn has_ready(&self) -> bool { self.lock_state().values().any(|v| matches!(v, Fetched::Ready(_))) }
+ 
+     /// Drops fetched-but-unconsumed `Fetched::Ready` bytes that never entered `refs` (for example
+@@ -319,6 +339,7 @@ fn fetch_into_state_web(
+     state: &Mutex<FxHashMap<String, Fetched>>,
+     landed: &AtomicBool,
+     version: &AtomicU64,
++    link: &AtomicU64,
+     visibility: &Mutex<VisibilityMode>,
+     wake: &Waker,
+ ) {
+@@ -327,6 +348,7 @@ fn fetch_into_state_web(
+         state.lock().unwrap_or_else(|e| e.into_inner()).remove(&hash);
+         return;
+     }
++    let asked = link.load(Ordering::Acquire);
+     let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fetch(&hash))) {
+         Ok(Ok(bytes)) => Fetched::Ready(bytes.into()),
+         Ok(Err(e)) => Fetched::Failed(e),
+@@ -339,8 +361,48 @@ fn fetch_into_state_web(
+         drop(result);
+         return;
+     }
+-    state.lock().unwrap_or_else(|e| e.into_inner()).insert(hash, result);
++    {
++        let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
++        if matches!(result, Fetched::Failed(_)) && link.load(Ordering::Acquire) != asked {
++            state.remove(&hash);
++        } else {
++            state.insert(hash, result);
++        }
++    }
+     version.fetch_add(1, Ordering::AcqRel);
+     landed.store(true, Ordering::Release);
+     wake();
+ }
++
++#[cfg(all(test, not(target_arch = "wasm32")))]
++mod reconnect_tests {
++    use super::*;
++
++    fn settle(media: &Media, hash: &str) -> Fetched {
++        for _ in 0..400 {
++            match media.get(hash, None) {
++                Fetched::Loading => std::thread::sleep(std::time::Duration::from_millis(5)),
++                landed => return landed,
++            }
++        }
++        panic!("fetch never landed");
++    }
++
++    /// A picture asked for while the server was away stayed broken for the app's whole life.
++    #[test]
++    fn a_read_that_failed_offline_is_asked_again_after_a_reconnect() {
++        let online = Arc::new(AtomicBool::new(false));
++        let mut media = Media::default();
++        let link = online.clone();
++        media.set_fetch(Arc::new(move |_| if link.load(Ordering::Acquire) { Ok(vec![7]) } else { Err("offline".into()) }));
++        assert_eq!(settle(&media, "a"), Fetched::Failed("offline".into()));
++        online.store(true, Ordering::Release);
++        assert_eq!(settle(&media, "a"), Fetched::Failed("offline".into()), "nothing asks again by itself");
++        let before = media.version();
++        media.forget_failed();
++        assert_ne!(media.version(), before, "memoized rows must build again");
++        assert_eq!(settle(&media, "a"), Fetched::Ready(vec![7].into()));
++        media.forget_failed();
++        assert_eq!(settle(&media, "a"), Fetched::Ready(vec![7].into()), "a landed picture is kept");
++    }
++}
+diff --git a/crates/session-view/src/images/markdown.rs b/crates/session-view/src/images/markdown.rs
+index 0019544..e25ccf8 100644
+--- a/crates/session-view/src/images/markdown.rs
++++ b/crates/session-view/src/images/markdown.rs
+@@ -215,6 +215,19 @@ impl MdStore {
+         self.changed();
+     }
+ 
++    /// Pictures that failed are asked for again (`MediaStore::reconnected`).
++    pub(super) fn forget_failed(&self) {
++        let cleared = {
++            let mut slots = self.slots.borrow_mut();
++            let before = slots.len();
++            slots.retain(|_, slot| !matches!(slot, Slot::Failed(_)));
++            slots.len() != before
++        };
++        if cleared {
++            self.changed();
++        }
++    }
++
+     /// Rows that showed alt text while pictures couldn't be fetched build again.
+     fn changed(&self) {
+         notify_landed(&self.version, &self.landed, None);
 diff --git a/crates/session-view/src/images/menu.rs b/crates/session-view/src/images/menu.rs
 index 17d3f9c..2f46aa5 100644
 --- a/crates/session-view/src/images/menu.rs
@@ -1718,6 +1886,24 @@ index 17d3f9c..2f46aa5 100644
      let session = (!session.is_empty()).then(|| session.to_owned());
      on::<S>(e, MenuAt { session, message: Some(message.to_owned()), image: None })
  }
+diff --git a/crates/session-view/src/images/mod.rs b/crates/session-view/src/images/mod.rs
+index e2d9534..30a2bb6 100644
+--- a/crates/session-view/src/images/mod.rs
++++ b/crates/session-view/src/images/mod.rs
+@@ -432,6 +432,13 @@ impl MediaStore {
+         }
+     }
+ 
++    /// The server answers again after being away: attachment, tool-result and Markdown pictures
++    /// that failed meanwhile are asked for again. `retry` does the same for one pressed tile.
++    pub fn reconnected(&self) {
++        self.media.forget_failed();
++        self.markdown.forget_failed();
++    }
++
+     /// A ref's fetch, once `image` has asked for it (None for inline files).
+     pub fn fetched(&self, a: &Attachment) -> Option<Fetched> {
+         let hash = a.media.as_ref()?;
 diff --git a/crates/session-view/src/pickers/drawer.rs b/crates/session-view/src/pickers/drawer.rs
 index e690567..5cb87ea 100644
 --- a/crates/session-view/src/pickers/drawer.rs
