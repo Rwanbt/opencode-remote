@@ -1,0 +1,10 @@
+/evidence/
+/state.md
+*.apk
+*.jks
+*.keystore
+*.env
+
+node_modules/
+compiler/target/
+*.idsig
