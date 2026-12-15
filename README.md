@@ -7,14 +7,11 @@ See the [architecture and technical reference](docs/ARCHITECTURE.md) for compone
 
 ## Screenshots
 
-Screenshots of the packaged Rune Web UI rendered in a phone-sized viewport, captured against an isolated demo server with **fictional data** only (invented projects, conversations and server addresses — no personal data):
+Screenshots of the packaged Rune Web UI rendered in a phone-sized viewport, captured against an isolated demo server with **fictional data** only (invented projects, conversations and server addresses — no personal data). Click an image to open the full-size PNG.
 
-<p align="center">
-  <img src="docs/screenshots/home.png" width="250" alt="Home screen with fictional projects and sessions">
-  <img src="docs/screenshots/session.png" width="250" alt="Conversation screen with fictional messages and a tool call">
-  <img src="docs/screenshots/servers.png" width="250" alt="Server settings screen with fictional server names and addresses">
-</p>
-<p align="center"><em>Accueil · Session · Serveurs</em></p>
+| Accueil | Session | Serveurs |
+| :---: | :---: | :---: |
+| [![Accueil — données fictives](docs/screenshots/preview/home.png)](docs/screenshots/home.png) | [![Session — données fictives](docs/screenshots/preview/session.png)](docs/screenshots/session.png) | [![Serveurs — données fictives](docs/screenshots/preview/servers.png)](docs/screenshots/servers.png) |
 
 ## Documentation
 
