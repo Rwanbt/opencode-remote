@@ -23,6 +23,14 @@ inside an Android WebView. Package: `ai.opencode.remote.rune.dev` — it install
   navigation is allowed only for loopback (`localhost`, `127.0.0.1`, `::1`), everything else
   (`file:`, `content:`, intents, remote cleartext) is blocked.
 - Credentials are entered only in the page itself. No server or debugging intent extras, URL logs or console relay.
+- Native task-watch credentials (`task-watch` preferences) are stored only as an Android Keystore
+  AES-GCM envelope (`v1:<base64 IV>:<base64 ciphertext+tag>`, key alias `task-watch-credentials`).
+  Legacy plaintext `server`/`auth` entries are migrated on load and removed; any decryption or
+  parsing failure clears the stored credentials and disables task watching without crashing.
+  The WebView page's own `sessionStorage`/`localStorage` auth keys are separate and remain
+  app-private plaintext Web Storage (not Keystore-encrypted); `allowBackup=false` and disabled
+  remote debugging mitigate exposure, but encrypting those WebView credentials is still required
+  before production.
 - Manifest: `INTERNET` and `CAMERA` (requested only when scanning a pairing QR code); `allowBackup=false`,
   `usesCleartextTraffic=false`, `exported` launcher activity, `adjustResize` for the composer,
   `configChanges` so rotation does not reload the Wasm. `network_security_config` keeps
@@ -72,6 +80,16 @@ and then `verify.sh`. Output: `rune-dev.apk` (+ `.idsig`), sha256 printed. The c
 - APK Signature Scheme v2 + v3, debug certificate `C=US, O=Android, CN=Android Debug`
 
 ## Verification (`verify.sh`, no device)
+
+Host crypto/migration test (no Android SDK needed):
+
+```sh
+./test.sh
+```
+
+`test.sh` compiles `TaskWatchCrypto`, `TaskWatchVault` and `TaskWatchVaultTest` with JDK 17
+(`--release 11 -Xlint:all,-options -Werror`) and checks envelope format/random IV, encrypted
+persistence, plaintext migration and fail-closed corruption/key-failure handling.
 
 - signature verifies (v2) and signer DN is the debug cert;
 - `aapt dump badging`: package `ai.opencode.remote.rune.dev`, versionCode 1,
