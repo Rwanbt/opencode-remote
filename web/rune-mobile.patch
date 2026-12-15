@@ -1952,7 +1952,7 @@ index ebb2f29..2c0ff61 100644
              }
              menu::Effect::Focus { key, ring, scroll_option } => {
 diff --git a/crates/session-view/src/pickers/manage.rs b/crates/session-view/src/pickers/manage.rs
-index 1bf19d7..fa396ff 100644
+index 1bf19d7..0f1f73f 100644
 --- a/crates/session-view/src/pickers/manage.rs
 +++ b/crates/session-view/src/pickers/manage.rs
 @@ -203,10 +203,10 @@ const TITLE: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
@@ -1977,6 +1977,55 @@ index 1bf19d7..fa396ff 100644
                          .child(text(opencode_i18n::t!("dialog.model.manage.description")).font(DESCRIPTION).color(p.muted)))
                      .children(s.picker_model_actions().contains(&ModelAction::Connect).then(|| connect::<S>(p))))
                  .child(search_row)
+@@ -584,16 +584,16 @@ fn memo_manage_row<S: PickerHost>(p: &Pal, m: &Model, shown: bool) -> El {
+     let mut h = FxHasher::default();
+     (TypeId::of::<S>(), p.theme, p.generation, p.dark, p.forced, p.readable).hash(&mut h);
+     (opencode_i18n::locale().id(), opencode_i18n::direction() as u8, m.key.as_ref(), m.name.as_ref(), shown).hash(&mut h);
++    let touch = cfg!(target_arch = "wasm32") && crate::style::touch_controls();
++    touch.hash(&mut h);
+     // `rune::memo` assigns its ID as the root element's key, preserving `manage-*`.
+-    rune::memo(format!("manage-{}", m.key), h.finish(), || build_manage_row::<S>(p, m, shown))
++    rune::memo(format!("manage-{}", m.key), h.finish(), || build_manage_row::<S>(p, m, shown, touch))
+ }
+ 
+-fn build_manage_row<S: PickerHost>(p: &Pal, m: &Model, shown: bool) -> El {
++fn build_manage_row<S: PickerHost>(p: &Pal, m: &Model, shown: bool, touch: bool) -> El {
+     let key = m.key.to_string();
+     let press = key.clone();
+-    let layout_key = key.clone();
+-    let drag_key = key.clone();
+-    row()
++    let item = row()
+         .role("switch")
+         .label(m.name.to_string())
+         .w_full()
+@@ -604,8 +604,15 @@ fn build_manage_row<S: PickerHost>(p: &Pal, m: &Model, shown: bool) -> El {
+         .radius(6.0)
+         .cursor(Cursor::Pointer)
+         .hover(p.hover)
+-        .press(p.pressed)
+-        .on_layout_tx(move |s: &mut S, rect, tx: &mut Tx| {
++        .press(p.pressed);
++    // Rune captures a swipe as soon as on_drag is registered, even if the callback ignores it.
++    // Leave touch rows press-only so the scroller cancels the press when the finger moves.
++    let item = if touch {
++        item
++    } else {
++        let layout_key = key.clone();
++        let drag_key = key.clone();
++        item.on_layout_tx(move |s: &mut S, rect, tx: &mut Tx| {
+             if let Some(m) = s.pickers().manage.as_ref() {
+                 m.paint.record_rect(&layout_key, rect);
+             }
+@@ -614,6 +621,8 @@ fn build_manage_row<S: PickerHost>(p: &Pal, m: &Model, shown: bool) -> El {
+         .on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| {
+             manage_paint_drag(s, &drag_key, shown, d, tx);
+         })
++    };
++    item
+         .on_press(move |s: &mut S, tx: &mut Tx| {
+             tx.instant();
+             if consume_manage_paint_click(s) {
 diff --git a/crates/session-view/src/timeline/parts.rs b/crates/session-view/src/timeline/parts.rs
 index 38b67c3..248793b 100644
 --- a/crates/session-view/src/timeline/parts.rs
