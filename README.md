@@ -5,6 +5,13 @@ An independent Android client for OpenCode. Your computer runs the session. Your
 **Status: 0.1.0 production release.** The APK installs as `opencode.rune.remote` beside older `ai.opencode.remote` and development clients. It has been tested on a Xiaomi Mi 10 Pro and a Xiaomi 14 Ultra. Known limitations: further refresh/performance optimization is a waived post-release target (heavy Mi 10 Pro sessions), and speech-to-text/text-to-speech belongs to an external plugin.
 See the [production readiness plan](docs/PRODUCTION_PLAN.md) for the branch policy, device acceptance matrix, performance gates and release reviews, and the [release checklist and report template](docs/RELEASE_CHECKLIST.md) for release-candidate and production sign-off.
 
+## Download v0.1.0
+
+- APK: [opencode-rune-remote-0.1.0.apk](https://github.com/Rwanbt/opencode-remote/releases/download/v0.1.0/opencode-rune-remote-0.1.0.apk)
+- SHA-256: `b190a63dc1a02113b675525fcf55b43fb647c99e23d9f3ec3fa08f0cde03048d`
+- Package `opencode.rune.remote`, version 0.1.0 (versionCode 1001), Android 8.0+.
+- Signed production build; installs beside older `ai.opencode.remote` clients. Sign in again and review approved desktop plugins. See the [0.1.0 release report](docs/RELEASES/v0.1.0.md) for checks, waivers and known limitations.
+
 ## Build the Android client
 
 Use Linux with Git, Bun, JDK 17, Android SDK platform 34 and build-tools 34.0.0, Rust 1.99.1 with the `wasm32-unknown-unknown` target, and `wasm-bindgen-cli` 0.2.129. Set `ANDROID_HOME` to the SDK directory. Authenticate `gh` to download the pinned Rune Web artifact. The build requires access to the upstream sources and artifact; `prepare-web.sh` checks the archive's SHA-256.
