@@ -150,7 +150,7 @@ Build (passwords from files with mode 600, or `KEYSTORE_PASS`/`KEY_PASS` env; ne
 ```sh
 RELEASE=1 VERSION_CODE=1001 VERSION_NAME=0.1.0 \
 KEYSTORE=~/keys/rune-remote-release.jks KEY_ALIAS=rune-remote \
-KEYSTORE_PASS_FILE=~/keys/rune-remote.pass KEY_PASS_FILE=~/keys/rune-remote.pass \
+KEYSTORE_PASS_FILE=~/keys/rune-remote.pass \
 ANDROID_HOME=$HOME/android-toolchain/android-sdk web/build.sh
 ```
 
