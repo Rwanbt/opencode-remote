@@ -1,0 +1,1948 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 910be04..bdfab72 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -3263,6 +3263,7 @@ dependencies = [
+  "rune-theme-opencode",
+  "serde_json",
+  "session-view",
++ "wasm-bindgen-futures",
+ ]
+ 
+ [[package]]
+@@ -3782,6 +3783,7 @@ dependencies = [
+  "futures-lite",
+  "getrandom 0.3.4",
+  "harness-log",
++ "js-sys",
+  "libc",
+  "net-trust",
+  "notify",
+@@ -3800,6 +3802,9 @@ dependencies = [
+  "sha2",
+  "toml_edit",
+  "tungstenite",
++ "wasm-bindgen",
++ "wasm-bindgen-futures",
++ "web-sys",
+  "windows-sys 0.61.2",
+  "zbus",
+ ]
+diff --git a/apps/desktop/src/plugin_host/runtime/boot.rs b/apps/desktop/src/plugin_host/runtime/boot.rs
+index 0d99903..faac48d 100644
+--- a/apps/desktop/src/plugin_host/runtime/boot.rs
++++ b/apps/desktop/src/plugin_host/runtime/boot.rs
+@@ -107,6 +107,10 @@ pub fn setup(app: &mut App, waker: Waker) {
+         later
+     };
+     app.plugins.boot.step(BootEvent::Start { later, doze });
++    // Desktop-approved bundles this page's user accepted go behind the deferred built-ins: they
++    // boot one per turn after the first frame, as ordinary installed plugins.
++    #[cfg(target_arch = "wasm32")]
++    super::remote::queue(app);
+     if !adopt_now.is_empty() {
+         adopt(app, adopt_now);
+     }
+@@ -143,6 +147,10 @@ fn refresh_records(app: &mut App) -> bool {
+     let Some((overrides, trusted)) = crate::storage::plugin_records() else { return false };
+     app.plugins.disabled = overrides.into_iter().filter(|(_, on)| !on).map(|(id, _)| id).collect();
+     app.plugins.trusted = trusted;
++    // The device's acceptance of a remote bundle is its trust record: re-apply it after the
++    // storage's plugin records replace the map, without overriding the desktop's off switch.
++    #[cfg(target_arch = "wasm32")]
++    super::remote::merge_trusted(app);
+     app.plugins.records_known = true;
+     true
+ }
+diff --git a/apps/desktop/src/plugin_host/runtime/mod.rs b/apps/desktop/src/plugin_host/runtime/mod.rs
+index d51488d..689b3ff 100644
+--- a/apps/desktop/src/plugin_host/runtime/mod.rs
++++ b/apps/desktop/src/plugin_host/runtime/mod.rs
+@@ -13,6 +13,8 @@ pub(crate) mod plugin;
+ pub(crate) mod poll_state;
+ pub(crate) mod precompile;
+ mod redraw;
++#[cfg(target_arch = "wasm32")]
++mod remote;
+ pub mod sources;
+ pub mod trust;
+ #[cfg(not(target_arch = "wasm32"))]
+diff --git a/apps/desktop/src/plugin_host/runtime/remote.rs b/apps/desktop/src/plugin_host/runtime/remote.rs
+new file mode 100644
+index 0000000..30a3543
+--- /dev/null
++++ b/apps/desktop/src/plugin_host/runtime/remote.rs
+@@ -0,0 +1,408 @@
++//! Desktop-approved plugin bundles delivered to the `wasm32` page by its trusted, same-page
++//! bootstrap, and the mobile user's explicit consent for them.
++//!
++//! The desktop page writes two `globalThis` strings before the app boots:
++//!
++//! - `__runeRemotePlugins`: a JSON array of
++//!   `{ id, sourceHash, manifest, scripts: [{ path, bytecode }], assets: [{ path, text }] }`.
++//!   `sourceHash` names the bundle the desktop approved (opaque to this module, compared as
++//!   written); `scripts` carry stripped `.psbc` bytecode as base64 (never JavaScript source);
++//!   `assets` carry non-script text (`locales/*.json`, `icons/*.svg`, JSON data).
++//! - `__runeRemoteAccepted`: a JSON string map `id -> sourceHash` of the bundles this device's
++//!   user explicitly accepted. A bundle loads only when its `sourceHash` equals its entry here.
++//!
++//! Only plugins the desktop already approved are sent, and the page never fetches, evaluates, or
++//! compiles JavaScript text for them: they run from precompiled bytecode exactly like embedded
++//! built-ins, as ordinary [`Tier::User`] plugins. A bundle without a matching consent entry is
++//! not loaded at all, and one the desktop record turns off stays off; otherwise it is listed in
++//! Settings › Plugins and can be turned off like any other plugin. Ids that collide with a
++//! built-in or an already discovered plugin are refused.
++//!
++//! The bootstrap is read once during `boot::setup`; changing it needs a page reload.
++
++use std::collections::{BTreeMap, BTreeSet};
++
++use base64::Engine as _;
++use serde_json::Value;
++
++use opencode_plugin_runtime::sources::{Found, Origin, Tier, is_script, kept, parse_json};
++use opencode_plugin_spec::Manifest;
++
++use super::sources;
++use crate::App;
++use crate::plugin_host::catalogs;
++
++/// The trusted bootstrap array written by the same page before boot.
++const PLUGINS_GLOBAL: &str = "__runeRemotePlugins";
++/// The user's explicit consent, `id -> sourceHash`, written by the same page before boot.
++const ACCEPTED_GLOBAL: &str = "__runeRemoteAccepted";
++
++/// Bounds so a bad or oversized bootstrap cannot exhaust the page before validation runs.
++const MAX_BUNDLES: usize = 64;
++const MAX_SCRIPTS: usize = 128;
++const MAX_ASSETS: usize = 512;
++const MAX_SCRIPT_BYTES: usize = 4 * 1024 * 1024;
++const MAX_ASSET_BYTES: usize = 1024 * 1024;
++const MAX_BUNDLE_BYTES: usize = 32 * 1024 * 1024;
++
++const MAX_PATH_LEN: usize = 256;
++
++/// One bootstrap entry whose `sourceHash` the user accepted, before its payload is validated.
++struct Entry {
++    id: String,
++    hash: String,
++    raw: Value,
++}
++
++/// Queues every accepted, valid, collision-free bundle behind the built-ins this launch defers,
++/// so it boots one per turn after the first frame like any other after-frame plugin.
++pub(super) fn queue(app: &mut App) {
++    for entry in entries() {
++        let id = entry.id.clone();
++        if app.plugins.find(&id).is_some() {
++            eprintln!("plugins: remote: {id}: an existing plugin already has this id");
++            continue;
++        }
++        eprintln!(
++            "plugins: remote: loading {id} (accepted {})",
++            short(&entry.hash)
++        );
++        match found(entry) {
++            Ok(found) => app.plugins.boot.push_later(found),
++            Err(e) => eprintln!("plugins: remote: refused {id}: {e}"),
++        }
++    }
++}
++
++/// Re-applies the consent map after the storage's plugin records replace `trusted` at stage B, so
++/// an accepted bundle is `Granted` for this launch without a second prompt. A plugin the desktop
++/// record turns off still goes to `Life::Disabled` (`boot::adopt_one`), and the consent stays in
++/// memory only: the bootstrap is the durable record of it.
++pub(super) fn merge_trusted(app: &mut App) {
++    for entry in entries() {
++        if app.plugins.find(&entry.id).is_some() {
++            continue;
++        }
++        app.plugins.trusted.insert(entry.id, entry.hash);
++    }
++}
++
++/// The bundles whose `sourceHash` matches the user's accepted hash, in bootstrap order, with
++/// built-in and duplicate ids refused.
++fn entries() -> Vec<Entry> {
++    let accepted = accepted();
++    let builtins: BTreeSet<&str> = sources::builtin_ids().collect();
++    let mut seen: BTreeSet<String> = BTreeSet::new();
++    let mut out = Vec::new();
++    for raw in raw_bundles().into_iter().take(MAX_BUNDLES) {
++        let Some(object) = raw.as_object() else {
++            eprintln!("plugins: remote: a bundle is not a JSON object; skipped");
++            continue;
++        };
++        let Some(id) = object.get("id").and_then(Value::as_str) else {
++            eprintln!("plugins: remote: a bundle has no string `id`; skipped");
++            continue;
++        };
++        let id = id.to_owned();
++        let Some(hash) = object
++            .get("sourceHash")
++            .and_then(Value::as_str)
++            .map(str::trim)
++        else {
++            eprintln!("plugins: remote: {id}: no string `sourceHash`; skipped");
++            continue;
++        };
++        if !valid_hash(hash) {
++            eprintln!("plugins: remote: {id}: `sourceHash` is not a plausible hash; skipped");
++            continue;
++        }
++        if id == "opencode" || builtins.contains(id.as_str()) {
++            eprintln!("plugins: remote: {id}: a built-in plugin already has this id; skipped");
++            continue;
++        }
++        let Some(approved) = accepted.get(&id) else {
++            eprintln!("plugins: remote: {id}: not accepted on this device; skipped");
++            continue;
++        };
++        if approved.trim() != hash {
++            eprintln!("plugins: remote: {id}: accepted hash does not match this bundle; skipped");
++            continue;
++        }
++        if !seen.insert(id.clone()) {
++            eprintln!("plugins: remote: {id}: duplicate bundle id; skipped");
++            continue;
++        }
++        let hash = hash.to_owned();
++        out.push(Entry { id, hash, raw });
++    }
++    out
++}
++
++/// Validates one accepted entry into a [`Found`] plugin: its manifest, its bytecode modules, and
++/// its text assets, all from the payload. The bundle is leaked once because [`Origin::Embedded`]
++/// is the host's zero-copy representation for precompiled plugins and lives for the process.
++fn found(entry: Entry) -> Result<Found, String> {
++    let object = entry.raw.as_object().ok_or("bundle is not an object")?;
++    let manifest_value = object.get("manifest").ok_or("missing `manifest`")?;
++    if !manifest_value.is_object() {
++        return Err("`manifest` is not an object".to_owned());
++    }
++    let manifest_json =
++        serde_json::to_string(manifest_value).map_err(|e| format!("`manifest`: {e}"))?;
++    let manifest: Manifest = parse_json(&manifest_json)?;
++    if manifest.id != entry.id {
++        return Err(format!(
++            "manifest id {:?} differs from bundle id {:?}",
++            manifest.id, entry.id
++        ));
++    }
++
++    let scripts = object
++        .get("scripts")
++        .and_then(Value::as_array)
++        .ok_or("missing `scripts` array")?;
++    if scripts.is_empty() {
++        return Err("`scripts` is empty".to_owned());
++    }
++    if scripts.len() > MAX_SCRIPTS {
++        return Err(format!("more than {MAX_SCRIPTS} scripts"));
++    }
++    let mut psbc: Vec<(String, Vec<u8>)> = Vec::with_capacity(scripts.len());
++    let mut paths: BTreeSet<String> = BTreeSet::new();
++    let mut total = 0usize;
++    for script in scripts {
++        let path = script
++            .get("path")
++            .and_then(Value::as_str)
++            .ok_or("a script has no string `path`")?;
++        if !valid_path(path) {
++            return Err(format!("script path {path:?} is not a safe relative path"));
++        }
++        if !is_script(path) {
++            return Err(format!("script path {path:?} is not a JS/TS module"));
++        }
++        if !paths.insert(path.to_owned()) {
++            return Err(format!("duplicate path {path:?}"));
++        }
++        let bytecode = script
++            .get("bytecode")
++            .and_then(Value::as_str)
++            .ok_or_else(|| format!("script {path:?} has no string `bytecode`"))?;
++        let bytes =
++            decode(bytecode).ok_or_else(|| format!("script {path:?} `bytecode` is not base64"))?;
++        if !bytes.starts_with(b"PSBC") {
++            return Err(format!("script {path:?} has invalid `bytecode`"));
++        }
++        if bytes.len() > MAX_SCRIPT_BYTES {
++            return Err(format!(
++                "script {path:?} is larger than {MAX_SCRIPT_BYTES} bytes"
++            ));
++        }
++        total = total.saturating_add(bytes.len());
++        if total > MAX_BUNDLE_BYTES {
++            return Err(format!("bundle is larger than {MAX_BUNDLE_BYTES} bytes"));
++        }
++        psbc.push((path.to_owned(), bytes));
++    }
++    if !has_entry(&manifest, &psbc) {
++        return Err(format!("no bytecode module for entry {:?}", manifest.entry));
++    }
++    if let Some(app) = &manifest.app
++        && !psbc.iter().any(|(path, _)| path == app)
++    {
++        return Err(format!("no bytecode module for app half {app:?}"));
++    }
++
++    let assets: &[Value] = match object.get("assets") {
++        Some(Value::Array(items)) => items,
++        Some(_) => return Err("`assets` is not an array".to_owned()),
++        None => &[],
++    };
++    if assets.len() > MAX_ASSETS {
++        return Err(format!("more than {MAX_ASSETS} assets"));
++    }
++    let mut files: Vec<(String, String)> = Vec::with_capacity(assets.len());
++    for asset in assets {
++        let path = asset
++            .get("path")
++            .and_then(Value::as_str)
++            .ok_or("an asset has no string `path`")?;
++        if !valid_path(path) {
++            return Err(format!("asset path {path:?} is not a safe relative path"));
++        }
++        if is_script(path) {
++            return Err(format!(
++                "asset path {path:?} is a script; scripts belong in `scripts`"
++            ));
++        }
++        if !kept(path)
++            || path == "plugin.toml"
++            || path == opencode_plugin_runtime::sources::MANIFEST_JSON
++        {
++            return Err(format!("asset path {path:?} is not a plugin asset"));
++        }
++        if !paths.insert(path.to_owned()) {
++            return Err(format!("duplicate path {path:?}"));
++        }
++        let text = asset
++            .get("text")
++            .and_then(Value::as_str)
++            .ok_or_else(|| format!("asset {path:?} has no string `text`"))?;
++        if text.len() > MAX_ASSET_BYTES {
++            return Err(format!(
++                "asset {path:?} is larger than {MAX_ASSET_BYTES} bytes"
++            ));
++        }
++        total = total.saturating_add(text.len());
++        if total > MAX_BUNDLE_BYTES {
++            return Err(format!("bundle is larger than {MAX_BUNDLE_BYTES} bytes"));
++        }
++        files.push((path.to_owned(), text.to_owned()));
++    }
++
++    // Catalogs are packed from the assets before they leave `files`, as `build.rs` does for
++    // built-ins; script and non-locale JSON modules stay in `files` for the runtime.
++    let locales: Vec<(String, String)> = files
++        .iter()
++        .filter_map(|(path, text)| {
++            let name = path.strip_prefix("locales/")?.strip_suffix(".json")?;
++            Some((name.to_owned(), text.clone()))
++        })
++        .collect();
++    let catalogs = catalogs::pack(&locales).ok_or("catalog table too large")?;
++    files.retain(|(path, _)| !(path.starts_with("locales/") && path.ends_with(".json")));
++    files.sort_unstable();
++    psbc.sort_unstable_by(|a, b| a.0.cmp(&b.0));
++
++    Ok(Found {
++        manifest,
++        origin: leak_origin(psbc, files, catalogs),
++        tier: Tier::User,
++        error: None,
++        hash: Some(entry.hash),
++    })
++}
++
++/// Whether the bundle carries the module `sources::script_sources_with_psbc` will start from:
++/// `manifest.entry`, or the first default entry when the manifest leaves it at `init.js`.
++fn has_entry(manifest: &Manifest, psbc: &[(String, Vec<u8>)]) -> bool {
++    let has = |path: &str| psbc.iter().any(|(module, _)| module == path);
++    let entry = manifest.entry.as_str();
++    if entry.is_empty() || entry == rune_psychoscript::ENTRY {
++        [
++            rune_psychoscript::ENTRY,
++            rune_psychoscript::ENTRY_TS,
++            rune_psychoscript::ENTRY_TSX,
++            rune_psychoscript::ENTRY_JSX,
++        ]
++        .iter()
++        .copied()
++        .any(has)
++    } else {
++        has(entry)
++    }
++}
++
++/// Leaks one validated bundle into the `&'static` slices [`Origin::Embedded`] holds, exactly as
++/// embedded built-ins are laid out. Bounded by [`MAX_BUNDLES`] and [`MAX_BUNDLE_BYTES`], once per
++/// page boot.
++fn leak_origin(
++    scripts: Vec<(String, Vec<u8>)>,
++    assets: Vec<(String, String)>,
++    catalogs: Vec<u8>,
++) -> Origin {
++    let files: Vec<(&'static str, &'static str)> = assets
++        .into_iter()
++        .map(|(path, text)| {
++            let path: &'static str = Box::leak(path.into_boxed_str());
++            let text: &'static str = Box::leak(text.into_boxed_str());
++            (path, text)
++        })
++        .collect();
++    let psbc: Vec<(&'static str, &'static [u8])> = scripts
++        .into_iter()
++        .map(|(path, bytes)| {
++            let path: &'static str = Box::leak(path.into_boxed_str());
++            let bytes: &'static [u8] = Box::leak(bytes.into_boxed_slice());
++            (path, bytes)
++        })
++        .collect();
++    let files: &'static [(&'static str, &'static str)] = Box::leak(files.into_boxed_slice());
++    let psbc: &'static [(&'static str, &'static [u8])] = Box::leak(psbc.into_boxed_slice());
++    let catalogs: &'static [u8] = if catalogs.is_empty() {
++        &[]
++    } else {
++        Box::leak(catalogs.into_boxed_slice())
++    };
++    Origin::Embedded {
++        files,
++        psbc,
++        catalogs,
++    }
++}
++
++/// The trusted same-page bootstrap array, or nothing when absent or malformed.
++fn raw_bundles() -> Vec<Value> {
++    let Some(raw) = global_json(PLUGINS_GLOBAL) else {
++        return Vec::new();
++    };
++    match serde_json::from_str::<Value>(&raw) {
++        Ok(Value::Array(items)) => items,
++        Ok(_) => {
++            eprintln!("plugins: remote: {PLUGINS_GLOBAL} is not a JSON array");
++            Vec::new()
++        }
++        Err(e) => {
++            eprintln!("plugins: remote: {PLUGINS_GLOBAL} is not JSON: {e}");
++            Vec::new()
++        }
++    }
++}
++
++/// The user's consent map. Malformed or absent means nothing was accepted on this device.
++fn accepted() -> BTreeMap<String, String> {
++    let Some(raw) = global_json(ACCEPTED_GLOBAL) else {
++        return BTreeMap::new();
++    };
++    serde_json::from_str::<BTreeMap<String, String>>(&raw).unwrap_or_else(|e| {
++        eprintln!("plugins: remote: {ACCEPTED_GLOBAL} is not a JSON string map: {e}");
++        BTreeMap::new()
++    })
++}
++
++/// A `globalThis` string set by this page before the app booted; never a network fetch.
++fn global_json(name: &str) -> Option<String> {
++    let value = js_sys::Reflect::get(&js_sys::global(), &name.into()).ok()?;
++    value.as_string()
++}
++
++/// Standard base64 (with or without padding), the only encoding accepted for `.psbc` bytecode.
++fn decode(bytecode: &str) -> Option<Vec<u8>> {
++    use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
++    STANDARD
++        .decode(bytecode)
++        .or_else(|_| STANDARD_NO_PAD.decode(bytecode))
++        .ok()
++}
++
++fn valid_hash(hash: &str) -> bool {
++    hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
++}
++
++/// A plugin-relative path: no absolute or drive prefix, no parent traversal, no empty segments,
++/// and no control characters (`Origin::Dir`'s `plugin_file` checks the same shape at use time).
++fn valid_path(path: &str) -> bool {
++    !path.is_empty()
++        && path.len() <= MAX_PATH_LEN
++        && !path.starts_with('/')
++        && !path.contains('\\')
++        && !path.contains(':')
++        && !path.chars().any(char::is_control)
++        && path
++            .split('/')
++            .all(|part| !part.is_empty() && part != "." && part != "..")
++}
++
++fn short(hash: &str) -> &str {
++    hash.get(..12).unwrap_or(hash)
++}
+diff --git a/apps/desktop/src/shell/view/composer.rs b/apps/desktop/src/shell/view/composer.rs
+index 58ea9ef..087cbb2 100644
+--- a/apps/desktop/src/shell/view/composer.rs
++++ b/apps/desktop/src/shell/view/composer.rs
+@@ -466,7 +466,7 @@ impl App {
+     fn composer_on_key_inner(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+         crate::tab_hints::key_down(self, ev, tx);
+         // editor.tsx:343, 387-395: on touch, Return writes a line and Mod+Return submits (never stops).
+-        if ev.key == Key::Enter && self.composer_docked_actions() && !self.composer.is_composing() {
++        if ev.key == Key::Enter && (self.composer_docked_actions() || (cfg!(target_arch = "wasm32") && session_view::style::touch_controls())) && !self.composer.is_composing() {
+             if ev.mods.cmd || ev.mods.ctrl {
+                 if !tx.key_repeat() { self.send(tx); }
+             } else {
+diff --git a/apps/desktop/src/shell/view/composer/toolbar.rs b/apps/desktop/src/shell/view/composer/toolbar.rs
+index 40601f0..4a61e46 100644
+--- a/apps/desktop/src/shell/view/composer/toolbar.rs
++++ b/apps/desktop/src/shell/view/composer/toolbar.rs
+@@ -298,9 +298,10 @@ fn items_inner(
+     let fold_with = |effort_w: Option<f32>| {
+         folds(scope, shell_w, m.agent_w, m.model_w, m.badge_w, effort_w, has_mic, dictating)
+     };
+-    let fold = fold_with(m.effort_w.filter(|_| !m.default_effort));
++    let phone = cfg!(target_arch = "wasm32") && session_view::style::touch_controls();
++    let fold = fold_with(m.effort_w.filter(|_| phone || !m.default_effort));
+     let effort_shows =
+-        meta.has_effort && fold.effort && (!m.default_effort || fold_with(m.effort_w) == fold);
++        meta.has_effort && fold.effort && (phone || !m.default_effort || fold_with(m.effort_w) == fold);
+     let agent = m.agent.as_deref().and_then(|name| match fold.agent {
+         Agent::Name => Some(picker_trigger(s, p, Kind::Agent, name, p.muted, fold.chevrons)),
+         Agent::Icon => Some(agent_icon(s, p, name)),
+diff --git a/apps/desktop/src/shell/view/composer/touch.rs b/apps/desktop/src/shell/view/composer/touch.rs
+index 52919d4..d53c1f0 100644
+--- a/apps/desktop/src/shell/view/composer/touch.rs
++++ b/apps/desktop/src/shell/view/composer/touch.rs
+@@ -12,7 +12,9 @@ pub(super) fn mounted(s: &App) -> bool {
+     // Phones and tablets in the web app only (`packages/app/src/composer/editor/editor.tsx:121-124`):
+     // native desktop never mounts the touch composer dock, even over remote desktop or on
+     // touch-capable 2-in-1s and pen displays that report coarse/no-hover pointers.
+-    if !cfg!(target_arch = "wasm32")
++    // OpenCode Remote: keep the desktop composer (in-card send, inline / and @) on phones.
++    if true
++        || !cfg!(target_arch = "wasm32")
+         || !session_view::style::touch_controls()
+         || s.settings_open()
+         || s.fixture_run.stage.is_some()
+diff --git a/apps/desktop/src/shell/view/narrow.rs b/apps/desktop/src/shell/view/narrow.rs
+index 5864dd1..7b02246 100644
+--- a/apps/desktop/src/shell/view/narrow.rs
++++ b/apps/desktop/src/shell/view/narrow.rs
+@@ -45,6 +45,16 @@ impl Toolbar {
+     /// The toolbar after `k` folds: chevrons, effort, the agent to an icon, the model's name
+     /// fading, the mic, then the agent's icon.
+     pub(crate) fn after(k: usize) -> Self {
++        // OpenCode Remote: on phones, keep the effort and agent reachable; fold labels first.
++        if cfg!(target_arch = "wasm32") && session_view::style::touch_controls() {
++            return Toolbar {
++                chevrons: k < 1,
++                agent: match k { 0 => Agent::Name, 1..=5 => Agent::Icon, _ => Agent::Gone },
++                model_whole: k < 2,
++                mic: k < 3,
++                effort: k < 6,
++            };
++        }
+         Toolbar {
+             chevrons: k < 1,
+             effort: k < 2,
+diff --git a/apps/desktop/src/workspace/servers/dialog.rs b/apps/desktop/src/workspace/servers/dialog.rs
+index dd6f680..4903d31 100644
+--- a/apps/desktop/src/workspace/servers/dialog.rs
++++ b/apps/desktop/src/workspace/servers/dialog.rs
+@@ -111,6 +111,8 @@ impl Session {
+ 
+ /// The open form and its fields.
+ pub struct Dialog {
++    #[cfg(target_arch = "wasm32")]
++    scan: Option<std::sync::Arc<()>>,
+     session: Session,
+     pub link: TextEdit,
+     pub url: TextEdit,
+@@ -122,6 +124,8 @@ impl Default for Dialog {
+     fn default() -> Self {
+         Self {
+             session: Session::default(),
++            #[cfg(target_arch = "wasm32")]
++            scan: None,
+             link: TextEdit::default(),
+             url: TextEdit::default(),
+             name: TextEdit::default(),
+@@ -168,6 +172,8 @@ pub fn open(s: &mut App, edit: Option<&str>, tx: &mut Tx) {
+     };
+     let state = State::new(target);
+     let d = s.kernel.slots.get_mut(&DIALOG);
++    #[cfg(target_arch = "wasm32")]
++    { d.scan = None; }
+     d.link = TextEdit::new(&state.draft.link);
+     d.url = TextEdit::new(&state.draft.url);
+     d.name = TextEdit::new(&state.draft.name);
+@@ -243,6 +249,33 @@ fn dispatch_attempt(s: &mut App, attempt: u64, event: Event, tx: &mut Tx) {
+     dispatch(s, event, tx);
+ }
+ 
++#[cfg(target_arch = "wasm32")]
++fn scan_pairing(s: &mut App, _: &mut Tx) {
++    use wasm_bindgen::{JsCast, JsValue};
++    let global = js_sys::global();
++    let Ok(scanner) = js_sys::Reflect::get(&global, &JsValue::from_str("__runeScanPairing")) else { return };
++    let Some(scanner) = scanner.dyn_ref::<js_sys::Function>() else { return };
++    let Ok(result) = scanner.call0(&global) else { return };
++    let Ok(promise) = result.dyn_into::<js_sys::Promise>() else { return };
++    let ticket = std::sync::Arc::new(());
++    s.kernel.slots.get_mut(&DIALOG).scan = Some(ticket.clone());
++    let deliver = s.deliverer();
++    wasm_bindgen_futures::spawn_local(async move {
++        let Ok(value) = wasm_bindgen_futures::JsFuture::from(promise).await else { return };
++        let Some(link) = value.as_string() else { return };
++        if pairing::pairing_link(&link).is_none() { return; }
++        deliver(Box::new(move |s: &mut App, tx: &mut Tx| {
++            let d = s.kernel.slots.get_mut(&DIALOG);
++            if !d.scan.as_ref().is_some_and(|id| std::sync::Arc::ptr_eq(id, &ticket)) { return; }
++            d.scan = None;
++            let Some(state) = d.session.state() else { return };
++            if !matches!(state.target, Target::Add) || state.method != Method::Link || machine::view(state).disabled { return; }
++            dispatch(s, Event::FieldChanged(Field::Link, link), tx);
++            submit_form(s, tx);
++        }) as Apply);
++    });
++}
++
+ fn submit_form(s: &mut App, tx: &mut Tx) {
+     step_dialog(s, tx, |d| d.password.expose_secret(|pw| d.session.submit(pw)));
+ }
+@@ -498,6 +531,11 @@ pub fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
+         body = body.child(group(g));
+     } else {
+         let mut g = vec![label(t!("server.connect.link")), field("dialog-server-link", &d.link, t!("server.connect.link.placeholder"), invalid, |s| &mut s.kernel.slots.get_mut(&DIALOG).link, Field::Link)];
++        #[cfg(target_arch = "wasm32")]
++        if matches!(state.target, Target::Add) {
++            g.push(crate::widgets::button("Scanner un QR code", ButtonVariant::Neutral)
++                .disabled(v.disabled).on_press(scan_pairing).build(k).key("dialog-server-qr"));
++        }
+         g.extend(error);
+         body = body.child(group(g));
+     }
+diff --git a/crates/opencode-plugin-runtime/Cargo.toml b/crates/opencode-plugin-runtime/Cargo.toml
+index 3d57b54..3506bbd 100644
+--- a/crates/opencode-plugin-runtime/Cargo.toml
++++ b/crates/opencode-plugin-runtime/Cargo.toml
+@@ -46,6 +46,10 @@ tungstenite = { version = "0.28", default-features = false, features = ["handsha
+ 
+ [target.'cfg(target_arch = "wasm32")'.dependencies]
+ getrandom = { version = "0.3", features = ["wasm_js"] }
++js-sys = "0.3"
++wasm-bindgen = "0.2"
++wasm-bindgen-futures = "0.4"
++web-sys = { version = "0.3", features = ["AudioBuffer", "AudioBufferSourceNode", "AudioContext", "AudioDestinationNode", "AudioNode", "AudioParam", "AudioProcessingEvent", "AudioScheduledSourceNode", "BaseAudioContext", "DomException", "EventTarget", "GainNode", "MediaDeviceInfo", "MediaDeviceKind", "MediaDevices", "MediaStream", "MediaStreamAudioSourceNode", "MediaStreamConstraints", "MediaStreamTrack", "Navigator", "Response", "ScriptProcessorNode", "SpeechSynthesis", "SpeechSynthesisUtterance", "SpeechSynthesisVoice", "Window", "console"] }
+ 
+ [target.'cfg(unix)'.dependencies]
+ libc = "0.2"
+diff --git a/crates/opencode-plugin-runtime/src/audio/capture.rs b/crates/opencode-plugin-runtime/src/audio/capture.rs
+index e8b896a..57114d2 100644
+--- a/crates/opencode-plugin-runtime/src/audio/capture.rs
++++ b/crates/opencode-plugin-runtime/src/audio/capture.rs
+@@ -6,17 +6,14 @@
+ 
+ #![forbid(unsafe_code)]
+ 
+-#[cfg(not(target_arch = "wasm32"))]
+ mod encoding;
+ #[cfg(not(target_arch = "wasm32"))]
+ #[path = "capture_platform.rs"]
+ mod platform;
+-#[cfg(not(target_arch = "wasm32"))]
+ mod sink;
+ 
+ #[cfg(not(target_arch = "wasm32"))]
+ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+-#[cfg(not(target_arch = "wasm32"))]
+ use std::collections::{HashMap, VecDeque};
+ #[cfg(not(target_arch = "wasm32"))]
+ use std::sync::{Arc, Mutex};
+@@ -25,25 +22,19 @@ use opencode_plugin_spec::AudioCaptureFormat;
+ #[cfg(not(target_arch = "wasm32"))]
+ use rune_psychoscript::{Completer, Data};
+ 
+-#[cfg(not(target_arch = "wasm32"))]
+ pub(super) use encoding::{encode_capture, pcm16_bytes_to_wav};
+ #[cfg(not(target_arch = "wasm32"))]
+ pub(super) use platform::{list_input_devices, start_platform_capture};
+-#[cfg(not(target_arch = "wasm32"))]
+ pub(super) use sink::CaptureSink;
+ 
+ /// Maximum captured PCM payload (32 MiB = 16M i16 samples).
+-#[cfg(not(target_arch = "wasm32"))]
+ pub const MAX_CAPTURE_BYTES: usize = 32 * 1024 * 1024;
+ /// Maximum unconsumed capture buffers retained per window before oldest eviction.
+-#[cfg(not(target_arch = "wasm32"))]
+ const MAX_PENDING_BUFFERS: usize = 8;
+ /// Maximum combined byte size of unconsumed capture buffers retained per window (64 MiB).
+-#[cfg(not(target_arch = "wasm32"))]
+ const MAX_PENDING_BUFFER_BYTES: usize = 64 * 1024 * 1024;
+ 
+ /// Bounded store of off-thread encoded capture buffers waiting for `StopAsync` retrieval.
+-#[cfg(not(target_arch = "wasm32"))]
+ #[derive(Default)]
+ pub(super) struct PendingBuffers {
+     map: HashMap<u64, (String, Option<u64>, Vec<u8>)>,
+@@ -51,7 +42,6 @@ pub(super) struct PendingBuffers {
+     total_bytes: usize,
+ }
+ 
+-#[cfg(not(target_arch = "wasm32"))]
+ impl PendingBuffers {
+     pub(super) fn insert(&mut self, token: u64, plugin: String, vm: Option<u64>, bytes: Vec<u8>) {
+         let len = bytes.len();
+@@ -98,7 +88,6 @@ impl PendingBuffers {
+         self.total_bytes = 0;
+     }
+ }
+-#[cfg(not(target_arch = "wasm32"))]
+ const MAX_CAPTURE_SAMPLES: usize = MAX_CAPTURE_BYTES / 2;
+ 
+ /// Validated capture configuration from `AudioCaptureOptions`.
+@@ -133,7 +122,6 @@ impl CaptureConfig {
+         Self { device_id, sample_rate, channels, format, max_seconds }
+     }
+ 
+-    #[cfg(not(target_arch = "wasm32"))]
+     pub(super) fn max_samples(&self) -> usize {
+         (self.sample_rate as usize)
+             .saturating_mul(self.channels as usize)
+diff --git a/crates/opencode-plugin-runtime/src/audio/clips.rs b/crates/opencode-plugin-runtime/src/audio/clips.rs
+index 777f4af..d60a15a 100644
+--- a/crates/opencode-plugin-runtime/src/audio/clips.rs
++++ b/crates/opencode-plugin-runtime/src/audio/clips.rs
+@@ -44,8 +44,10 @@ impl Audio {
+         let volume = clamp_volume(volume);
+         #[cfg(target_arch = "wasm32")]
+         {
+-            let _ = (plugin, vm, source, volume);
+-            done.complete(Data::Bool(false));
++            match source {
++                AudioSource::Url(url) => self.web.play_url(plugin, vm, url, volume, done),
++                AudioSource::Invalid(_) => done.complete(Data::Bool(false)),
++            }
+         }
+         #[cfg(any(target_os = "macos", target_os = "windows"))]
+         {
+@@ -82,8 +84,11 @@ impl Audio {
+         let volume = clamp_volume(volume);
+         #[cfg(target_arch = "wasm32")]
+         {
+-            let _ = (plugin, vm, bytes, mime, volume);
+-            done.complete(Data::Bool(false));
++            if bytes.is_empty() || bytes.len() > 32 * 1024 * 1024 {
++                done.complete(Data::Bool(false));
++                return;
++            }
++            self.web.play_bytes(plugin, vm, bytes, mime, volume, done);
+         }
+         #[cfg(not(target_arch = "wasm32"))]
+         {
+@@ -198,14 +203,20 @@ impl Audio {
+     }
+ 
+     pub fn pause(&mut self, plugin: &str) {
++        #[cfg(target_arch = "wasm32")]
++        self.web.pause(plugin);
+         self.apply_playback(PlaybackEvent::PauseOwned { plugin: plugin.to_owned() });
+     }
+ 
+     pub fn resume(&mut self, plugin: &str) {
++        #[cfg(target_arch = "wasm32")]
++        self.web.resume(plugin);
+         self.apply_playback(PlaybackEvent::ResumeOwned { plugin: plugin.to_owned() });
+     }
+ 
+     pub fn stop(&mut self, plugin: &str) {
++        #[cfg(target_arch = "wasm32")]
++        self.web.stop(plugin);
+         self.apply_playback(PlaybackEvent::StopOwned { plugin: plugin.to_owned() });
+     }
+ }
+diff --git a/crates/opencode-plugin-runtime/src/audio/microphone.rs b/crates/opencode-plugin-runtime/src/audio/microphone.rs
+index 6976c87..a77263e 100644
+--- a/crates/opencode-plugin-runtime/src/audio/microphone.rs
++++ b/crates/opencode-plugin-runtime/src/audio/microphone.rs
+@@ -3,7 +3,9 @@
+ #[cfg(not(target_arch = "wasm32"))]
+ use std::sync::{Arc, atomic::AtomicBool};
+ 
+-use rune_psychoscript::{Completer, Data};
++use rune_psychoscript::Completer;
++#[cfg(not(target_arch = "wasm32"))]
++use rune_psychoscript::Data;
+ 
+ use super::{Audio, CaptureConfig, CaptureLevel};
+ use super::capture::CaptureEvent;
+@@ -19,7 +21,7 @@ impl Audio {
+     /// Lists available microphone input devices off the UI thread (`Audio:ListInputDevicesAsync`).
+     pub fn list_input_devices(&self, done: Completer) {
+         #[cfg(target_arch = "wasm32")]
+-        done.complete(Data::List(Vec::new()));
++        self.web.list_input_devices(done);
+         #[cfg(not(target_arch = "wasm32"))]
+         self.spawn_completer_task("plugin-audio-devices", done, Data::List(Vec::new()), || {
+             Data::List(
+@@ -41,8 +43,7 @@ impl Audio {
+     pub fn start_capture(&mut self, plugin: &str, vm: Option<u64>, opts: CaptureConfig, done: Completer) {
+         #[cfg(target_arch = "wasm32")]
+         {
+-            let _ = (plugin, vm, opts);
+-            done.complete(Data::Nil);
++            self.web.start_capture(plugin, vm, opts, done);
+         }
+         #[cfg(not(target_arch = "wasm32"))]
+         {
+@@ -89,8 +90,7 @@ impl Audio {
+     pub fn stop_capture(&mut self, plugin: &str, vm: Option<u64>, capture_id: u64, done: Completer) {
+         #[cfg(target_arch = "wasm32")]
+         {
+-            let _ = (plugin, vm, capture_id);
+-            done.complete(Data::Nil);
++            self.web.stop_capture(plugin, vm, capture_id, done);
+         }
+         #[cfg(not(target_arch = "wasm32"))]
+         {
+@@ -119,8 +119,7 @@ impl Audio {
+     pub fn take_capture_buffer(&mut self, plugin: &str, token: u64) -> Option<Vec<u8>> {
+         #[cfg(target_arch = "wasm32")]
+         {
+-            let _ = (plugin, token);
+-            None
++            self.web.take_capture_buffer(plugin, token)
+         }
+         #[cfg(not(target_arch = "wasm32"))]
+         {
+@@ -129,14 +128,15 @@ impl Audio {
+     }
+ 
+     pub fn cancel_capture(&mut self, plugin: &str, capture_id: u64) {
++        #[cfg(target_arch = "wasm32")]
++        self.web.cancel_capture(plugin, capture_id);
+         self.apply_capture(CaptureEvent::CancelOwned { plugin: plugin.to_owned(), capture_id });
+     }
+ 
+     pub fn is_capturing(&self, plugin: &str, capture_id: u64) -> bool {
+         #[cfg(target_arch = "wasm32")]
+         {
+-            let _ = (plugin, capture_id);
+-            false
++            self.web.is_capturing(plugin, capture_id)
+         }
+         #[cfg(not(target_arch = "wasm32"))]
+         {
+@@ -152,7 +152,7 @@ impl Audio {
+     pub fn take_level_updates(&mut self) -> Vec<CaptureLevel> {
+         #[cfg(target_arch = "wasm32")]
+         {
+-            Vec::new()
++            self.web.take_level_updates()
+         }
+         #[cfg(not(target_arch = "wasm32"))]
+         {
+diff --git a/crates/opencode-plugin-runtime/src/audio/mod.rs b/crates/opencode-plugin-runtime/src/audio/mod.rs
+index 3d56235..3f217ef 100644
+--- a/crates/opencode-plugin-runtime/src/audio/mod.rs
++++ b/crates/opencode-plugin-runtime/src/audio/mod.rs
+@@ -12,6 +12,8 @@ mod microphone;
+ mod playback;
+ #[cfg(not(target_arch = "wasm32"))]
+ mod native;
++#[cfg(target_arch = "wasm32")]
++mod web;
+ 
+ #[cfg(not(target_arch = "wasm32"))]
+ use std::path::PathBuf;
+@@ -81,6 +83,8 @@ pub struct Audio {
+     has_pending: Arc<AtomicBool>,
+     #[cfg(not(target_arch = "wasm32"))]
+     level_updates: Vec<CaptureLevel>,
++    #[cfg(target_arch = "wasm32")]
++    web: web::WebAudio,
+ }
+ 
+ #[cfg(not(target_arch = "wasm32"))]
+@@ -97,6 +101,8 @@ fn drain_locked<T>(queue: &Mutex<Vec<T>>) -> Vec<T> {
+ 
+ impl Drop for Audio {
+     fn drop(&mut self) {
++        #[cfg(target_arch = "wasm32")]
++        self.web.stop_all();
+         #[cfg(not(target_arch = "wasm32"))]
+         {
+             if let SpeechEffect::Cancel(cancel) = step_speech(&mut self.speech, SpeechEvent::StopAll) {
+@@ -116,15 +122,14 @@ impl Audio {
+             self.waker = Some(waker);
+         }
+         #[cfg(target_arch = "wasm32")]
+-        let _ = waker;
++        self.web.set_waker(waker);
+     }
+ 
+     /// Whether `plugin` currently owns active TTS speech, clip playback, or microphone capture.
+     pub fn is_busy_for(&self, plugin: &str) -> bool {
+         #[cfg(target_arch = "wasm32")]
+         {
+-            let _ = plugin;
+-            false
++            self.web.is_busy_for(plugin)
+         }
+         #[cfg(not(target_arch = "wasm32"))]
+         {
+@@ -159,8 +164,7 @@ impl Audio {
+         }
+         #[cfg(target_arch = "wasm32")]
+         {
+-            let _ = (plugin, vm, voice, rate);
+-            done.complete(Data::Bool(false));
++            self.web.speak(plugin, vm, trimmed, voice, rate, done);
+         }
+         #[cfg(not(target_arch = "wasm32"))]
+         {
+@@ -213,6 +217,8 @@ impl Audio {
+     }
+ 
+     pub fn stop_speaking(&mut self, plugin: &str) {
++        #[cfg(target_arch = "wasm32")]
++        self.web.stop_speaking(plugin);
+         self.apply_speech(SpeechEvent::StopOwned { plugin: plugin.to_owned() });
+     }
+ 
+@@ -264,7 +270,7 @@ impl Audio {
+     /// Lists installed OS TTS voices off the UI thread (`Audio:VoicesAsync`).
+     pub fn voices(&self, done: Completer) {
+         #[cfg(target_arch = "wasm32")]
+-        done.complete(Data::List(Vec::new()));
++        self.web.voices(done);
+         #[cfg(not(target_arch = "wasm32"))]
+         self.spawn_completer_task("plugin-audio-voices", done, Data::List(Vec::new()), || {
+             Data::List(
+@@ -283,6 +289,8 @@ impl Audio {
+     }
+ 
+     pub fn reap_vm(&mut self, plugin: &str, keep_vm: Option<u64>) {
++        #[cfg(target_arch = "wasm32")]
++        self.web.reap_vm(plugin, keep_vm);
+         self.apply_speech(SpeechEvent::StopPlugin { plugin: plugin.to_owned(), keep_vm });
+         self.apply_playback(PlaybackEvent::StopPlugin { plugin: plugin.to_owned(), keep_vm });
+         self.apply_capture(CaptureEvent::StopPlugin { plugin: plugin.to_owned(), keep_vm });
+@@ -302,7 +310,7 @@ impl Audio {
+     pub fn has_pending(&self) -> bool {
+         #[cfg(target_arch = "wasm32")]
+         {
+-            false
++            self.web.has_pending()
+         }
+         #[cfg(not(target_arch = "wasm32"))]
+         {
+@@ -316,6 +324,9 @@ impl Audio {
+     /// Polls active audio playback, speech, and microphone capture via explicit state transitions.
+     pub fn poll(&mut self) -> bool {
+         #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
++        #[cfg(target_arch = "wasm32")]
++        let changed = self.web.poll();
++        #[cfg(not(target_arch = "wasm32"))]
+         let mut changed = false;
+         #[cfg(not(target_arch = "wasm32"))]
+         let pending = self.has_pending.load(Ordering::Acquire)
+diff --git a/crates/opencode-plugin-runtime/src/audio/playback.rs b/crates/opencode-plugin-runtime/src/audio/playback.rs
+index 97c67a6..94cfb9f 100644
+--- a/crates/opencode-plugin-runtime/src/audio/playback.rs
++++ b/crates/opencode-plugin-runtime/src/audio/playback.rs
+@@ -374,13 +374,12 @@ fn cancel_clip(clip: ActiveClip) {
+     }
+ }
+ 
+-#[cfg(not(target_arch = "wasm32"))]
++#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+ pub(super) enum MimeKind {
+     Ext(&'static str),
+     Pcm16 { sample_rate: u32, channels: u16 },
+ }
+ 
+-#[cfg(not(target_arch = "wasm32"))]
+ pub(super) fn parse_audio_mime(mime: &str) -> Option<MimeKind> {
+     let mut parts = mime.split(';');
+     let base = parts.next()?.trim().to_ascii_lowercase();
+diff --git a/crates/opencode-plugin-runtime/src/audio/web.rs b/crates/opencode-plugin-runtime/src/audio/web.rs
+new file mode 100644
+index 0000000..e1f18cb
+--- /dev/null
++++ b/crates/opencode-plugin-runtime/src/audio/web.rs
+@@ -0,0 +1,657 @@
++//! wasm32 browser backend for the plugin `Audio` service: Web Speech (`speechSynthesis`) TTS,
++//! Web Audio clip playback (`decodeAudioData` + `AudioBufferSourceNode`), and microphone capture
++//! (`getUserMedia` + `ScriptProcessorNode`) feeding the same [`CaptureSink`] / encoder as native.
++
++use std::cell::RefCell;
++use std::rc::Rc;
++use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
++use std::sync::{Arc, Mutex};
++
++use js_sys::{Array, Object, Promise, Reflect, Uint8Array};
++use rune::Waker;
++use rune_psychoscript::{Completer, Data};
++use wasm_bindgen::JsCast;
++use wasm_bindgen::prelude::*;
++use wasm_bindgen_futures::{JsFuture, spawn_local};
++use web_sys::{
++    AudioBuffer, AudioBufferSourceNode, AudioContext, AudioProcessingEvent, GainNode, MediaDeviceInfo,
++    MediaDeviceKind, MediaStream, MediaStreamConstraints, MediaStreamTrack, ScriptProcessorNode,
++    SpeechSynthesis, SpeechSynthesisUtterance,
++};
++
++use super::capture::{CaptureConfig, CaptureLevel, CaptureSink, PendingBuffers, encode_capture, pcm16_bytes_to_wav};
++use super::playback::{MimeKind, parse_audio_mime};
++
++fn warn(msg: &str) {
++    web_sys::console::warn_1(&JsValue::from_str(&format!("[plugin audio] {msg}")));
++}
++
++fn js_err(e: &JsValue) -> String {
++    if let Some(ex) = e.dyn_ref::<web_sys::DomException>() {
++        return match ex.name().as_str() {
++            "NotAllowedError" | "SecurityError" => format!("microphone permission denied ({})", ex.message()),
++            "NotFoundError" | "OverconstrainedError" => format!("no matching microphone ({})", ex.message()),
++            "NotReadableError" => format!("microphone busy or unavailable ({})", ex.message()),
++            n => format!("{n}: {}", ex.message()),
++        };
++    }
++    e.as_string().unwrap_or_else(|| format!("{e:?}"))
++}
++
++struct Speech {
++    id: u64,
++    plugin: String,
++    vm: Option<u64>,
++    done: Option<Completer>,
++    _cbs: (Closure<dyn FnMut(JsValue)>, Closure<dyn FnMut(JsValue)>),
++}
++
++struct Clip {
++    id: u64,
++    plugin: String,
++    vm: Option<u64>,
++    ctx: AudioContext,
++    source: Option<AudioBufferSourceNode>,
++    paused: bool,
++    done: Option<Completer>,
++    _onended: Option<Closure<dyn FnMut(JsValue)>>,
++}
++
++struct Hw {
++    stream: MediaStream,
++    ctx: AudioContext,
++    node: ScriptProcessorNode,
++    _cb: Closure<dyn FnMut(AudioProcessingEvent)>,
++}
++
++impl Hw {
++    fn stop(&self) {
++        self.node.set_onaudioprocess(None);
++        let _ = self.node.disconnect();
++        for t in self.stream.get_tracks().iter() {
++            if let Ok(t) = t.dyn_into::<MediaStreamTrack>() {
++                t.stop();
++            }
++        }
++        let _ = self.ctx.close();
++    }
++}
++
++enum CapPhase {
++    Starting(Option<Completer>),
++    Capturing(Hw),
++    Stopped,
++}
++
++struct Capture {
++    id: u64,
++    plugin: String,
++    vm: Option<u64>,
++    opts: CaptureConfig,
++    phase: CapPhase,
++    samples: Arc<Mutex<Vec<i16>>>,
++    level_bits: Arc<AtomicU32>,
++    level_dirty: Arc<AtomicBool>,
++    ended: Arc<AtomicBool>,
++    stop_flag: Arc<AtomicBool>,
++}
++
++impl Capture {
++    fn halt(&mut self) {
++        self.stop_flag.store(true, Ordering::Release);
++        match std::mem::replace(&mut self.phase, CapPhase::Stopped) {
++            CapPhase::Capturing(hw) => hw.stop(),
++            CapPhase::Starting(Some(done)) => done.complete(Data::Nil),
++            _ => {}
++        }
++    }
++}
++
++#[derive(Default)]
++struct Inner {
++    waker: Option<Waker>,
++    next_id: u64,
++    speech: Option<Speech>,
++    clip: Option<Clip>,
++    capture: Option<Capture>,
++    buffers: PendingBuffers,
++    levels: Vec<CaptureLevel>,
++}
++
++/// Shared browser audio state; JS callbacks hold weak-free `Rc` clones (single-threaded wasm).
++#[derive(Default, Clone)]
++pub(super) struct WebAudio(Rc<RefCell<Inner>>);
++
++fn wake(inner: &Rc<RefCell<Inner>>) {
++    let w = inner.borrow().waker.clone();
++    if let Some(w) = w {
++        w();
++    }
++}
++
++fn synth() -> Option<SpeechSynthesis> {
++    web_sys::window()?.speech_synthesis().ok()
++}
++
++fn new_ctx() -> Result<AudioContext, String> {
++    AudioContext::new().map_err(|e| js_err(&e))
++}
++
++impl WebAudio {
++    fn next_id(&self) -> u64 {
++        let mut g = self.0.borrow_mut();
++        g.next_id += 1;
++        g.next_id
++    }
++
++    pub(super) fn set_waker(&self, waker: Waker) {
++        self.0.borrow_mut().waker = Some(waker);
++    }
++
++    pub(super) fn is_busy_for(&self, plugin: &str) -> bool {
++        let g = self.0.borrow();
++        g.speech.as_ref().is_some_and(|s| s.plugin == plugin)
++            || g.clip.as_ref().is_some_and(|c| c.plugin == plugin)
++            || g.capture.as_ref().is_some_and(|c| c.plugin == plugin)
++    }
++
++    // ---------- speech ----------
++
++    pub(super) fn speak(&self, plugin: &str, vm: Option<u64>, text: &str, voice: Option<String>, rate: Option<f64>, done: Completer) {
++        self.stop_speech(|_| true);
++        let (Some(syn), Ok(utt)) = (synth(), SpeechSynthesisUtterance::new_with_text(text)) else {
++            warn("speechSynthesis unavailable");
++            done.complete(Data::Bool(false));
++            return;
++        };
++        if let Some(r) = rate.filter(|r| r.is_finite() && *r > 0.0) {
++            utt.set_rate(r.clamp(0.1, 10.0) as f32);
++        }
++        if let Some(v) = voice {
++            let found = syn.get_voices().iter().filter_map(|v| v.dyn_into::<web_sys::SpeechSynthesisVoice>().ok())
++                .find(|x| x.voice_uri() == v || x.name() == v);
++            match found {
++                Some(x) => utt.set_voice(Some(&x)),
++                None => {
++                    done.complete(Data::Bool(false));
++                    return;
++                }
++            }
++        }
++        let id = self.next_id();
++        let finish = |ok: bool| {
++            let inner = self.0.clone();
++            Closure::<dyn FnMut(JsValue)>::new(move |_| {
++                let taken = {
++                    let mut g = inner.borrow_mut();
++                    if g.speech.as_ref().is_some_and(|s| s.id == id) { g.speech.take() } else { None }
++                };
++                if let Some(mut s) = taken {
++                    if let Some(d) = s.done.take() {
++                        d.complete(Data::Bool(ok));
++                    }
++                    wake(&inner);
++                }
++            })
++        };
++        let (onend, onerror) = (finish(true), finish(false));
++        utt.set_onend(Some(onend.as_ref().unchecked_ref()));
++        utt.set_onerror(Some(onerror.as_ref().unchecked_ref()));
++        self.0.borrow_mut().speech =
++            Some(Speech { id, plugin: plugin.to_owned(), vm, done: Some(done), _cbs: (onend, onerror) });
++        syn.speak(&utt);
++    }
++
++    fn stop_speech(&self, pred: impl Fn(&Speech) -> bool) {
++        let taken = {
++            let mut g = self.0.borrow_mut();
++            if g.speech.as_ref().is_some_and(&pred) { g.speech.take() } else { None }
++        };
++        if let Some(mut s) = taken {
++            if let Some(syn) = synth() {
++                syn.cancel();
++            }
++            if let Some(d) = s.done.take() {
++                d.complete(Data::Bool(false));
++            }
++        }
++    }
++
++    pub(super) fn stop_speaking(&self, plugin: &str) {
++        self.stop_speech(|s| s.plugin == plugin);
++    }
++
++    pub(super) fn voices(&self, done: Completer) {
++        let Some(syn) = synth() else {
++            done.complete(Data::List(Vec::new()));
++            return;
++        };
++        let to_data = |list: Array| {
++            Data::List(
++                list.iter()
++                    .filter_map(|v| v.dyn_into::<web_sys::SpeechSynthesisVoice>().ok())
++                    .map(|v| {
++                        crate::js::map([
++                            ("id", Data::String(v.voice_uri())),
++                            ("name", Data::String(v.name())),
++                            ("locale", Data::String(v.lang())),
++                        ])
++                    })
++                    .collect(),
++            )
++        };
++        let now = syn.get_voices();
++        if now.length() > 0 {
++            done.complete(to_data(now));
++            return;
++        }
++        // Voices load lazily (notably Android WebView): wait for `voiceschanged` or 1.5 s.
++        let inner = self.0.clone();
++        spawn_local(async move {
++            let p = Promise::new(&mut |resolve, _| {
++                let _ = syn.add_event_listener_with_callback("voiceschanged", &resolve);
++                if let Some(w) = web_sys::window() {
++                    let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, 1500);
++                }
++            });
++            let _ = JsFuture::from(p).await;
++            done.complete(to_data(syn.get_voices()));
++            wake(&inner);
++        });
++    }
++
++    // ---------- playback ----------
++
++    pub(super) fn play_url(&self, plugin: &str, vm: Option<u64>, url: String, volume: f32, done: Completer) {
++        let Some(win) = web_sys::window() else {
++            done.complete(Data::Bool(false));
++            return;
++        };
++        let fetch = win.fetch_with_str(&url);
++        self.play_future(plugin, vm, volume, done, async move {
++            let resp: web_sys::Response = JsFuture::from(fetch).await?.dyn_into()?;
++            if !resp.ok() {
++                return Err(JsValue::from_str(&format!("HTTP {}", resp.status())));
++            }
++            Ok(Uint8Array::new(&JsFuture::from(resp.array_buffer()?).await?).to_vec())
++        });
++    }
++
++    pub(super) fn play_bytes(&self, plugin: &str, vm: Option<u64>, bytes: Vec<u8>, mime: &str, volume: f32, done: Completer) {
++        let bytes = match parse_audio_mime(mime) {
++            Some(MimeKind::Ext(_)) => bytes,
++            Some(MimeKind::Pcm16 { sample_rate, channels }) => pcm16_bytes_to_wav(&bytes, sample_rate, channels),
++            None => {
++                done.complete(Data::Bool(false));
++                return;
++            }
++        };
++        self.play_future(plugin, vm, volume, done, async move { Ok(bytes) });
++    }
++
++    fn play_future(
++        &self,
++        plugin: &str,
++        vm: Option<u64>,
++        volume: f32,
++        done: Completer,
++        load: impl Future<Output = Result<Vec<u8>, JsValue>> + 'static,
++    ) {
++        self.stop_clip(|_| true);
++        let ctx = match new_ctx() {
++            Ok(c) => c,
++            Err(e) => {
++                warn(&format!("AudioContext unavailable: {e}"));
++                done.complete(Data::Bool(false));
++                return;
++            }
++        };
++        let id = self.next_id();
++        self.0.borrow_mut().clip = Some(Clip {
++            id,
++            plugin: plugin.to_owned(),
++            vm,
++            ctx: ctx.clone(),
++            source: None,
++            paused: false,
++            done: Some(done),
++            _onended: None,
++        });
++        let inner = self.0.clone();
++        spawn_local(async move {
++            let result: Result<(), JsValue> = async {
++                let bytes = load.await?;
++                let arr = Uint8Array::from(bytes.as_slice()).buffer();
++                let buf: AudioBuffer = JsFuture::from(ctx.decode_audio_data(&arr)?).await?.dyn_into()?;
++                let mut g = inner.borrow_mut();
++                let Some(clip) = g.clip.as_mut().filter(|c| c.id == id) else { return Ok(()) };
++                let src = ctx.create_buffer_source()?;
++                src.set_buffer(Some(&buf));
++                let gain: GainNode = ctx.create_gain()?;
++                gain.gain().set_value(volume);
++                src.connect_with_audio_node(&gain)?;
++                gain.connect_with_audio_node(&ctx.destination())?;
++                let cb_inner = inner.clone();
++                let onended = Closure::<dyn FnMut(JsValue)>::new(move |_| finish_clip(&cb_inner, id, true));
++                AsRef::<web_sys::AudioScheduledSourceNode>::as_ref(&src).set_onended(Some(onended.as_ref().unchecked_ref()));
++                src.start()?;
++                if clip.paused {
++                    let _ = ctx.suspend();
++                }
++                clip.source = Some(src);
++                clip._onended = Some(onended);
++                Ok(())
++            }
++            .await;
++            if let Err(e) = result {
++                warn(&format!("playback failed: {}", js_err(&e)));
++                finish_clip(&inner, id, false);
++            }
++        });
++    }
++
++    fn stop_clip(&self, pred: impl Fn(&Clip) -> bool) {
++        let taken = {
++            let mut g = self.0.borrow_mut();
++            if g.clip.as_ref().is_some_and(&pred) { g.clip.take() } else { None }
++        };
++        if let Some(c) = taken {
++            close_clip(c, false);
++        }
++    }
++
++    pub(super) fn pause(&self, plugin: &str) {
++        if let Some(c) = self.0.borrow_mut().clip.as_mut().filter(|c| c.plugin == plugin) {
++            c.paused = true;
++            let _ = c.ctx.suspend();
++        }
++    }
++
++    pub(super) fn resume(&self, plugin: &str) {
++        if let Some(c) = self.0.borrow_mut().clip.as_mut().filter(|c| c.plugin == plugin) {
++            c.paused = false;
++            let _ = c.ctx.resume();
++        }
++    }
++
++    pub(super) fn stop(&self, plugin: &str) {
++        self.stop_clip(|c| c.plugin == plugin);
++    }
++
++    // ---------- capture ----------
++
++    pub(super) fn list_input_devices(&self, done: Completer) {
++        let Some(md) = web_sys::window().and_then(|w| w.navigator().media_devices().ok()) else {
++            done.complete(Data::List(Vec::new()));
++            return;
++        };
++        let inner = self.0.clone();
++        spawn_local(async move {
++            let list = match md.enumerate_devices() {
++                Ok(p) => JsFuture::from(p).await.map(|v| Array::from(&v)).unwrap_or_default(),
++                Err(_) => Array::new(),
++            };
++            let devs: Vec<MediaDeviceInfo> = list
++                .iter()
++                .filter_map(|d| d.dyn_into::<MediaDeviceInfo>().ok())
++                .filter(|d| d.kind() == MediaDeviceKind::Audioinput)
++                .collect();
++            let has_default = devs.iter().any(|d| d.device_id() == "default");
++            let out = devs
++                .iter()
++                .enumerate()
++                .map(|(i, d)| {
++                    let label = d.label();
++                    let name = if label.is_empty() { format!("Microphone {}", i + 1) } else { label };
++                    let is_default = if has_default { d.device_id() == "default" } else { i == 0 };
++                    crate::js::map([
++                        ("id", Data::String(d.device_id())),
++                        ("name", Data::String(name)),
++                        ("isDefault", Data::Bool(is_default)),
++                    ])
++                })
++                .collect();
++            done.complete(Data::List(out));
++            wake(&inner);
++        });
++    }
++
++    pub(super) fn start_capture(&self, plugin: &str, vm: Option<u64>, opts: CaptureConfig, done: Completer) {
++        if self.0.borrow().capture.as_ref().is_some_and(|c| c.plugin != plugin) {
++            done.complete(Data::Nil);
++            return;
++        }
++        self.drop_capture(|_| true);
++        let Some(md) = web_sys::window().and_then(|w| w.navigator().media_devices().ok()) else {
++            warn("microphone unavailable: navigator.mediaDevices missing (insecure context?)");
++            done.complete(Data::Nil);
++            return;
++        };
++        let id = self.next_id();
++        let cap = Capture {
++            id,
++            plugin: plugin.to_owned(),
++            vm,
++            opts: opts.clone(),
++            phase: CapPhase::Starting(Some(done)),
++            samples: Arc::default(),
++            level_bits: Arc::default(),
++            level_dirty: Arc::default(),
++            ended: Arc::default(),
++            stop_flag: Arc::default(),
++        };
++        let shared = (cap.samples.clone(), cap.level_bits.clone(), cap.level_dirty.clone(), cap.ended.clone(), cap.stop_flag.clone());
++        self.0.borrow_mut().capture = Some(cap);
++        let inner = self.0.clone();
++        spawn_local(async move {
++            let result: Result<Hw, JsValue> = async {
++                let audio = Object::new();
++                Reflect::set(&audio, &"channelCount".into(), &JsValue::from(opts.channels))?;
++                if let Some(dev) = &opts.device_id {
++                    let exact = Object::new();
++                    Reflect::set(&exact, &"exact".into(), &JsValue::from_str(dev))?;
++                    Reflect::set(&audio, &"deviceId".into(), &exact)?;
++                }
++                let c = MediaStreamConstraints::new();
++                c.set_audio(&audio);
++                let stream: MediaStream = JsFuture::from(md.get_user_media_with_constraints(&c)?).await?.dyn_into()?;
++                let ctx = match AudioContext::new() {
++                    Ok(c) => c,
++                    Err(e) => {
++                        for t in stream.get_tracks().iter() {
++                            if let Ok(t) = t.dyn_into::<MediaStreamTrack>() { t.stop(); }
++                        }
++                        return Err(e);
++                    }
++                };
++                let in_ch = u32::from(opts.channels);
++                let src = ctx.create_media_stream_source(&stream)?;
++                let node = ctx.create_script_processor_with_buffer_size_and_number_of_input_channels_and_number_of_output_channels(4096, in_ch, 1)?;
++                let waker = inner.borrow().waker.clone();
++                let (samples, level_bits, level_dirty, ended, stop_flag) = shared;
++                let mut sink = CaptureSink::new(ctx.sample_rate() as u32, opts.channels, &opts, samples, level_bits, level_dirty, ended, stop_flag, waker);
++                let mut scratch: Vec<f32> = Vec::new();
++                let cb = Closure::<dyn FnMut(AudioProcessingEvent)>::new(move |ev: AudioProcessingEvent| {
++                    let Ok(buf) = ev.input_buffer() else { return };
++                    let ch = buf.number_of_channels().clamp(1, 2);
++                    let chans: Vec<Vec<f32>> = (0..ch).filter_map(|c| buf.get_channel_data(c).ok()).collect();
++                    let Some(len) = chans.first().map(Vec::len) else { return };
++                    scratch.clear();
++                    for i in 0..len {
++                        for c in 0..in_ch as usize {
++                            scratch.push(chans.get(c).or(chans.first()).map_or(0.0, |v| v[i]));
++                        }
++                    }
++                    sink.push_f32(&scratch);
++                });
++                node.set_onaudioprocess(Some(cb.as_ref().unchecked_ref()));
++                src.connect_with_audio_node(&node)?;
++                // ScriptProcessor only runs when connected to the graph; route through a muted gain.
++                let mute = ctx.create_gain()?;
++                mute.gain().set_value(0.0);
++                node.connect_with_audio_node(&mute)?;
++                mute.connect_with_audio_node(&ctx.destination())?;
++                let _ = ctx.resume();
++                Ok(Hw { stream, ctx, node, _cb: cb })
++            }
++            .await;
++            let done = {
++                let mut g = inner.borrow_mut();
++                match g.capture.as_mut().filter(|c| c.id == id) {
++                    Some(cap) => {
++                        let done = match &mut cap.phase {
++                            CapPhase::Starting(d) => d.take(),
++                            _ => None,
++                        };
++                        match result {
++                            Ok(hw) => {
++                                cap.phase = CapPhase::Capturing(hw);
++                                done.map(|d| (d, Data::Integer(id as i64)))
++                            }
++                            Err(e) => {
++                                warn(&format!("capture failed: {}", js_err(&e)));
++                                g.capture = None;
++                                done.map(|d| (d, Data::Nil))
++                            }
++                        }
++                    }
++                    None => {
++                        // Cancelled while the permission prompt was open: release the hardware.
++                        if let Ok(hw) = result {
++                            hw.stop();
++                        }
++                        None
++                    }
++                }
++            };
++            if let Some((d, v)) = done {
++                d.complete(v);
++            }
++            wake(&inner);
++        });
++    }
++
++    fn drop_capture(&self, pred: impl Fn(&Capture) -> bool) {
++        let taken = {
++            let mut g = self.0.borrow_mut();
++            if g.capture.as_ref().is_some_and(&pred) { g.capture.take() } else { None }
++        };
++        if let Some(mut c) = taken {
++            c.halt();
++        }
++    }
++
++    pub(super) fn stop_capture(&self, plugin: &str, vm: Option<u64>, capture_id: u64, done: Completer) {
++        let taken = {
++            let mut g = self.0.borrow_mut();
++            let starting = g.capture.as_ref().is_some_and(|c| matches!(c.phase, CapPhase::Starting(_)));
++            if !starting && g.capture.as_ref().is_some_and(|c| c.plugin == plugin && c.id == capture_id) {
++                g.capture.take()
++            } else {
++                None
++            }
++        };
++        let Some(mut cap) = taken else {
++            done.complete(Data::Nil);
++            return;
++        };
++        cap.halt();
++        let samples = std::mem::take(&mut *cap.samples.lock().unwrap_or_else(|e| e.into_inner()));
++        let bytes = encode_capture(&samples, &cap.opts);
++        let token = self.next_id();
++        self.0.borrow_mut().buffers.insert(token, plugin.to_owned(), vm, bytes);
++        done.complete(Data::Integer(token as i64));
++    }
++
++    pub(super) fn take_capture_buffer(&self, plugin: &str, token: u64) -> Option<Vec<u8>> {
++        self.0.borrow_mut().buffers.take(plugin, token)
++    }
++
++    pub(super) fn cancel_capture(&self, plugin: &str, capture_id: u64) {
++        self.drop_capture(|c| c.plugin == plugin && c.id == capture_id);
++    }
++
++    pub(super) fn is_capturing(&self, plugin: &str, capture_id: u64) -> bool {
++        self.0.borrow().capture.as_ref().is_some_and(|c| {
++            c.plugin == plugin && c.id == capture_id && matches!(c.phase, CapPhase::Capturing(_)) && !c.ended.load(Ordering::Acquire)
++        })
++    }
++
++    pub(super) fn take_level_updates(&self) -> Vec<CaptureLevel> {
++        std::mem::take(&mut self.0.borrow_mut().levels)
++    }
++
++    // ---------- lifecycle ----------
++
++    pub(super) fn reap_vm(&self, plugin: &str, keep_vm: Option<u64>) {
++        self.stop_speech(|s| s.plugin == plugin && s.vm != keep_vm);
++        self.stop_clip(|c| c.plugin == plugin && c.vm != keep_vm);
++        self.drop_capture(|c| c.plugin == plugin && c.vm != keep_vm);
++        let mut g = self.0.borrow_mut();
++        g.buffers.reap(plugin, keep_vm);
++        g.levels.retain(|u| !(u.plugin == plugin && u.vm != keep_vm));
++    }
++
++    pub(super) fn stop_all(&self) {
++        self.stop_speech(|_| true);
++        self.stop_clip(|_| true);
++        self.drop_capture(|_| true);
++        self.0.borrow_mut().buffers.clear();
++    }
++
++    pub(super) fn has_pending(&self) -> bool {
++        let g = self.0.borrow();
++        !g.levels.is_empty() || g.capture.as_ref().is_some_and(|c| matches!(c.phase, CapPhase::Capturing(_)))
++    }
++
++    /// Collects capture level updates and auto-stops on `maxSeconds`.
++    pub(super) fn poll(&self) -> bool {
++        let mut g = self.0.borrow_mut();
++        let Some(cap) = g.capture.as_mut() else { return false };
++        if !matches!(cap.phase, CapPhase::Capturing(_)) {
++            return false;
++        }
++        let mut changed = false;
++        let mut level = None;
++        if cap.level_dirty.swap(false, Ordering::AcqRel) {
++            let rms = f32::from_bits(cap.level_bits.load(Ordering::Acquire));
++            if rms.is_finite() {
++                level = Some(CaptureLevel { plugin: cap.plugin.clone(), vm: cap.vm, capture_id: cap.id, level: f64::from(rms.clamp(0.0, 1.0)) });
++            }
++        }
++        if cap.ended.load(Ordering::Acquire) {
++            if let CapPhase::Capturing(hw) = std::mem::replace(&mut cap.phase, CapPhase::Stopped) {
++                hw.stop();
++            }
++            changed = true;
++        }
++        if let Some(l) = level {
++            g.levels.push(l);
++        }
++        changed
++    }
++}
++
++fn finish_clip(inner: &Rc<RefCell<Inner>>, id: u64, ok: bool) {
++    let taken = {
++        let mut g = inner.borrow_mut();
++        if g.clip.as_ref().is_some_and(|c| c.id == id) { g.clip.take() } else { None }
++    };
++    if let Some(c) = taken {
++        close_clip(c, ok);
++        wake(inner);
++    }
++}
++
++fn close_clip(mut c: Clip, ok: bool) {
++    if let Some(src) = c.source.take() {
++        let node: &web_sys::AudioScheduledSourceNode = src.as_ref();
++        node.set_onended(None);
++        let _ = node.stop();
++    }
++    let _ = c.ctx.close();
++    if let Some(d) = c.done.take() {
++        d.complete(Data::Bool(ok));
++    }
++}
++
+diff --git a/crates/opencode-plugin-runtime/src/catalogs.rs b/crates/opencode-plugin-runtime/src/catalogs.rs
+index d42c200..6411b40 100644
+--- a/crates/opencode-plugin-runtime/src/catalogs.rs
++++ b/crates/opencode-plugin-runtime/src/catalogs.rs
+@@ -59,6 +59,62 @@ impl Catalogs {
+     }
+ }
+ 
++/// Packs a remote bundle's `locales/<lang>.json` files into the table `Table` reads, using the
++/// same layout `apps/desktop/build.rs` emits for built-ins (`fill/<lang>` under the plugin's own
++/// `<lang>`). The `wasm32` remote plugin loader gets its assets as text at runtime, so it builds
++/// its table here instead of at build time. Empty when there is nothing to pack.
++#[cfg(target_arch = "wasm32")]
++pub fn pack(locales: &[(String, String)]) -> Option<Vec<u8>> {
++    let mut merged: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
++    // `fill/<lang>` holds machine translations of the keys the plugin's own `<lang>` lacks; the
++    // plugin's own file is laid over it, so a translation the catalog gains wins.
++    let ordered = locales
++        .iter()
++        .filter(|(name, _)| name.starts_with("fill/"))
++        .chain(locales.iter().filter(|(name, _)| !name.starts_with("fill/")));
++    for (name, text) in ordered {
++        let Some(strings) = parse_string_map(text) else { continue };
++        let lang = name.strip_prefix("fill/").unwrap_or(name);
++        merged.entry(lang.to_owned()).or_default().extend(strings);
++    }
++    let catalogs: Vec<(String, BTreeMap<String, String>)> = merged.into_iter().collect();
++    let keys: std::collections::BTreeSet<&String> = catalogs.iter().flat_map(|(_, c)| c.keys()).collect();
++    let (nl, nk) = (catalogs.len(), keys.len());
++    if nl == 0 || nk == 0 {
++        return Some(Vec::new());
++    }
++    // A sparse remote catalog must not expand into an unbounded dense table.
++    if nl.checked_mul(nk)? > 512 * 1024 {
++        return None;
++    }
++    let head = 2 + nl * 3 + nk * 2 + nl * nk * 2;
++    let mut words: Vec<u32> = vec![nl as u32, nk as u32];
++    let mut strings: Vec<u8> = Vec::new();
++    let put = |s: &str, strings: &mut Vec<u8>| {
++        let at = (head * 4 + strings.len()) as u32;
++        strings.extend_from_slice(s.as_bytes());
++        [at, s.len() as u32]
++    };
++    let mut lang_words = Vec::new();
++    for (i, (lang, _)) in catalogs.iter().enumerate() {
++        lang_words.extend(put(lang, &mut strings));
++        lang_words.push(((2 + nl * 3 + nk * 2 + i * nk * 2) * 4) as u32);
++    }
++    words.extend(lang_words);
++    for key in &keys {
++        words.extend(put(key, &mut strings));
++    }
++    for (_, catalog) in &catalogs {
++        for key in &keys {
++            match catalog.get(*key) {
++                Some(text) => words.extend(put(text, &mut strings)),
++                None => words.extend([0, u32::MAX]),
++            }
++        }
++    }
++    Some(words.iter().flat_map(|w| w.to_le_bytes()).chain(strings).collect())
++}
++
+ impl Folder {
+     /// Language `lang`'s strings, parsed on first use; None when the plugin has no file for it.
+     fn language(&self, lang: &str) -> Option<Catalog> {
+diff --git a/crates/session-view/src/images/menu.rs b/crates/session-view/src/images/menu.rs
+index 17d3f9c..2f46aa5 100644
+--- a/crates/session-view/src/images/menu.rs
++++ b/crates/session-view/src/images/menu.rs
+@@ -55,7 +55,15 @@ pub fn on_image<S: TimelineHost>(e: El, d: Dragged, message: Option<&str>) -> El
+ }
+ 
+ /// `e`, message `message`'s face, opens its menu on a right-click.
++///
++/// OpenCode Remote (web, touch pointer): left alone, so a long press reaches Rune's own
++/// selectable-text handling (word selected, touch handles, Copy menu) instead of stopping at this
++/// row-level `on_secondary_press`, which outranks the text's Copy menu. The message's actions
++/// stay on its always-visible chevron and footer buttons.
+ pub fn on_message<S: TimelineHost>(e: El, session: &str, message: &str) -> El {
++    if cfg!(target_arch = "wasm32") && crate::style::touch_controls() {
++        return e;
++    }
+     let session = (!session.is_empty()).then(|| session.to_owned());
+     on::<S>(e, MenuAt { session, message: Some(message.to_owned()), image: None })
+ }
+diff --git a/crates/session-view/src/pickers/drawer.rs b/crates/session-view/src/pickers/drawer.rs
+index e690567..5cb87ea 100644
+--- a/crates/session-view/src/pickers/drawer.rs
++++ b/crates/session-view/src/pickers/drawer.rs
+@@ -72,6 +72,7 @@ fn models<S: PickerHost>(s: &S, p: &Pal) -> El {
+     col()
+         .key("picker-drawer-models")
+         .w_full()
++        .shrink()
+         .min_h(0.0)
+         .gap(8.0)
+         .child(
+diff --git a/crates/session-view/src/pickers/host.rs b/crates/session-view/src/pickers/host.rs
+index ebb2f29..1b4ef6b 100644
+--- a/crates/session-view/src/pickers/host.rs
++++ b/crates/session-view/src/pickers/host.rs
+@@ -296,7 +296,8 @@ pub trait PickerHost: ComposerHost {
+         match effect {
+             menu::Effect::None => {}
+             menu::Effect::FocusModelSearch => {
+-                self.pickers_mut().search.focused = true;
++                // OpenCode Remote: on phones the list opens first; tapping the search opens the keyboard.
++                self.pickers_mut().search.focused = !(cfg!(target_arch = "wasm32") && crate::style::touch_controls());
+                 self.composer_edit_mut().focused = false;
+             }
+             menu::Effect::Focus { key, ring, scroll_option } => {
+diff --git a/crates/session-view/src/timeline/parts.rs b/crates/session-view/src/timeline/parts.rs
+index 38b67c3..248793b 100644
+--- a/crates/session-view/src/timeline/parts.rs
++++ b/crates/session-view/src/timeline/parts.rs
+@@ -235,6 +235,16 @@ pub fn user_bubble<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, bod
+         }
+     };
+     let quotes_below = quotes.is_some() && has_body;
++    // OpenCode Remote: without hover the chevron is always drawn, over the end of the first line.
++    // Prompts too short to fold keep clear of it, so a one-word prompt isn't hidden underneath.
++    let clear = cfg!(target_arch = "wasm32")
++        && crate::style::hover_none()
++        && menu.is_some()
++        && has_body
++        && !rtl
++        && fold_src.len() <= 30 * crate::fold::OVER
++        && fold_src.trim_end().split('\n').count() <= crate::fold::OVER;
++    let words = if clear { col().key("menu-clear").min_w(0.0).pr(36.0).child(words) } else { words };
+     let words = if has_body { match_pending(words) } else { words };
+     let (words, folded) = crate::fold::view(s, p, id, fold_src, words, fold, quotes_below, surface, if quotes_below { 0.0 } else { 8.0 });
+     // The fold lays out at eight lines immediately on close. Keep the rounded surface
+diff --git a/features/composer-input/Cargo.toml b/features/composer-input/Cargo.toml
+index 39c2509..802a0bd 100644
+--- a/features/composer-input/Cargo.toml
++++ b/features/composer-input/Cargo.toml
+@@ -20,6 +20,9 @@ rune-theme-opencode.workspace = true
+ serde_json.workspace = true
+ session-view = { path = "../../crates/session-view" }
+ 
++[target.'cfg(target_arch = "wasm32")'.dependencies]
++wasm-bindgen-futures = "0.4"
++
+ [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ image = { version = "0.25", default-features = false, features = ["png"] }
+ 
+diff --git a/features/composer-input/src/attachments/mod.rs b/features/composer-input/src/attachments/mod.rs
+index 64c369d..ecbbfd0 100644
+--- a/features/composer-input/src/attachments/mod.rs
++++ b/features/composer-input/src/attachments/mod.rs
+@@ -48,16 +48,27 @@ pub(crate) struct UploadRunner {
+     /// Each running upload's stop flag (Desktop's `runs`, its `AbortController`), owning server,
+     /// and target draft key.
+     pub(crate) runs: HashMap<Attempt, UploadRun>,
++    /// Browser-picked files whose bytes finished reading (web has no paths to attach).
++    #[cfg(target_arch = "wasm32")]
++    pub(crate) picked_tx: Sender<transfer::PickedFile>,
++    #[cfg(target_arch = "wasm32")]
++    pub(crate) picked_rx: Receiver<transfer::PickedFile>,
+ }
+ 
+ impl Default for UploadRunner {
+     fn default() -> Self {
+         let (uploads_tx, uploads_rx) = channel();
++        #[cfg(target_arch = "wasm32")]
++        let (picked_tx, picked_rx) = channel();
+         Self {
+             seq: Seq::default(),
+             uploads_tx,
+             uploads_rx,
+             runs: HashMap::new(),
++            #[cfg(target_arch = "wasm32")]
++            picked_tx,
++            #[cfg(target_arch = "wasm32")]
++            picked_rx,
+         }
+     }
+ }
+@@ -399,6 +410,30 @@ pub fn handle_picked_attachment(host: &mut dyn AttachmentsHost, result: Result<O
+ }
+ 
+ /// ⌘U and the + menu's first item: the system's multi-select file picker, then the chosen files.
++#[cfg(target_arch = "wasm32")]
++pub fn pick_attachment<H: AttachmentsHost + 'static>(host: &mut H, tx: &mut Tx) {
++    let options = pick_attachment_options(host);
++    tx.pick_files(options, |s: &mut H, result, tx: &mut Tx| match result {
++        Ok(Some(handles)) if !handles.is_empty() => {
++            transfer::read_picked_handles(s, handles);
++            tx.animated();
++            tx.follow_edge();
++            if s.auto_focus_composer(tx) {
++                s.focus_composer();
++            }
++        }
++        Ok(_) => {
++            if s.auto_focus_composer(tx) {
++                tx.instant();
++                s.focus_composer();
++            }
++        }
++        Err(e) => s.toast_fail(opencode_i18n::t!("rune.status.filePickerFailed").into(), e.to_string()),
++    });
++}
++
++/// ⌘U and the + menu's first item: the system's multi-select file picker, then the chosen files.
++#[cfg(not(target_arch = "wasm32"))]
+ pub fn pick_attachment<H: AttachmentsHost + 'static>(host: &mut H, tx: &mut Tx) {
+     let options = pick_attachment_options(host);
+     tx.open_files(options, |s: &mut H, result, tx: &mut Tx| {
+diff --git a/features/composer-input/src/attachments/transfer.rs b/features/composer-input/src/attachments/transfer.rs
+index 4fab5dc..e0f3184 100644
+--- a/features/composer-input/src/attachments/transfer.rs
++++ b/features/composer-input/src/attachments/transfer.rs
+@@ -124,6 +124,65 @@ pub fn upload_clipboard(host: &mut dyn AttachmentsHost, name: String, mime: &str
+     upload(host, server, name, mime.to_owned(), bytes.len() as u64, UploadSource::Clipboard(bytes));
+ }
+ 
++/// A browser-picked file whose bytes finished (or failed) reading on web.
++#[cfg(target_arch = "wasm32")]
++pub(crate) struct PickedFile {
++    name: String,
++    mime: Option<String>,
++    bytes: Result<Vec<u8>, String>,
++}
++
++/// Reads browser-picked handles asynchronously (no JSPI needed); [`poll_uploads`] attaches them.
++#[cfg(target_arch = "wasm32")]
++pub(crate) fn read_picked_handles(host: &mut dyn AttachmentsHost, handles: Vec<rune::FileHandle>) {
++    let (out, wake) = {
++        let a = host.attach_mut();
++        (a.runner.picked_tx.clone(), a.store.waker.clone())
++    };
++    for handle in handles {
++        let (out, wake) = (out.clone(), wake.clone());
++        wasm_bindgen_futures::spawn_local(async move {
++            let name = handle.name().to_owned();
++            let mime = handle.mime().filter(|m| !m.is_empty()).map(str::to_owned);
++            // No app-imposed size cap; the browser reports an error if a file cannot be read.
++            let bytes = handle.read().await.map_err(|e| format!("{name}: {e}"));
++            if out.send(PickedFile { name, mime, bytes }).is_ok()
++                && let Some(w) = &wake
++            {
++                w();
++            }
++        });
++    }
++}
++
++/// Attaches a browser-picked file like [`attach_path`]: inline when the model reads it natively
++/// and it fits [`MAX_BYTES`], else uploaded to the server as a staged copy.
++#[cfg(target_arch = "wasm32")]
++fn attach_picked(host: &mut dyn AttachmentsHost, picked: PickedFile) {
++    let PickedFile { name, mime, bytes } = picked;
++    let bytes = match bytes {
++        Ok(b) => b,
++        Err(e) => {
++            host.toast_fail(opencode_i18n::t!("rune.attach.failed").into(), opencode_ui::toast::plain(&e));
++            return;
++        }
++    };
++    host.on_draft_edited();
++    let path = Path::new(&name);
++    if let Some(native) = native_mime_for(path, host.attachment_input())
++        && bytes.len() <= MAX_BYTES
++        && (!native.starts_with("audio/") || audio::has_magic(native, &bytes))
++    {
++        let a = opencode_kit::model::Attachment { mime: native.into(), name, bytes: bytes.into(), media: None };
++        if !host.attach_mut().add(a) {
++            host.toast_say(opencode_i18n::t!("prompt.toast.attachmentDuplicate.title").into(), String::new());
++        }
++        return;
++    }
++    let mime = mime.unwrap_or_else(|| mime_for(path, &bytes[..bytes.len().min(4096)]).to_owned());
++    upload_clipboard(host, name, &mime, bytes);
++}
++
+ /// A picker change can leave native audio in a draft whose new model cannot read it.
+ /// Keep the original through cancellation/failure. Submission checks again for restored drafts.
+ pub fn stage_incompatible_audio(host: &mut dyn AttachmentsHost) -> bool {
+@@ -246,6 +305,21 @@ fn upload(host: &mut dyn AttachmentsHost, server: Server, name: String, mime: St
+ /// or stalled since lands nowhere.
+ pub fn poll_uploads(host: &mut dyn AttachmentsHost, tx: &mut Tx) -> bool {
+     let now = tx.clock();
++    #[cfg(target_arch = "wasm32")]
++    let picked_changed = {
++        let picked: Vec<PickedFile> = std::iter::from_fn(|| host.attach_ref().runner.picked_rx.try_recv().ok()).collect();
++        let any = !picked.is_empty();
++        for p in picked {
++            attach_picked(host, p);
++        }
++        if any {
++            tx.animated();
++            tx.follow_edge();
++        }
++        any
++    };
++    #[cfg(not(target_arch = "wasm32"))]
++    let picked_changed = false;
+     let (events, stall_due) = {
+         let a = host.attach_ref();
+         let mut events = Vec::new();
+@@ -256,9 +330,9 @@ pub fn poll_uploads(host: &mut dyn AttachmentsHost, tx: &mut Tx) -> bool {
+         (events, stall_due)
+     };
+     if events.is_empty() && !stall_due {
+-        return false;
++        return picked_changed;
+     }
+-    let mut changed = false;
++    let mut changed = picked_changed;
+     for copied in events {
+         let (event, done) = match copied {
+             Copied::Progress(attempt, loaded) => (uploads::Event::Progress { attempt, loaded, now }, None),

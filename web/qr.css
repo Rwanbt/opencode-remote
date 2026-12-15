@@ -1,0 +1,103 @@
+/* Pairing QR dialog. Same palette and metrics as mobile.css; appended to index.html after it. */
+#qr-pairing {
+  box-sizing: border-box;
+  width: min(390px, 100% - 32px);
+  max-height: calc(100dvh - 84px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  padding: 20px;
+  color: var(--fg);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  font: 14px/21px system-ui, sans-serif;
+  overflow-y: auto;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+#qr-pairing::backdrop { background: rgb(0 0 0 / 58%); }
+#qr-pairing h2 {
+  margin: 0 0 14px;
+  font: 600 17px/23px system-ui, sans-serif;
+  letter-spacing: -.3px;
+  text-wrap: balance;
+}
+#qr-pairing p,
+#qr-pairing .qr-status {
+  margin: 10px 0 0;
+  color: color-mix(in srgb, var(--fg) 72%, var(--bg-surface));
+  font: 13px/19px system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
+#qr-pairing .qr-status { min-height: 19px; }
+#qr-pairing .qr-status.error { color: light-dark(#af3030, #ff8989); }
+#qr-pairing video {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  background: var(--bg-deep);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+#qr-pairing .qr-hosts {
+  display: grid;
+  gap: 6px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+#qr-pairing .qr-hosts li {
+  padding: 10px 12px;
+  background: var(--bg-deep);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  font: 13px/19px ui-monospace, SFMono-Regular, monospace;
+  overflow-wrap: anywhere;
+}
+#qr-pairing .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
+}
+#qr-pairing .actions button { flex: 1 1 105px; }
+#qr-pairing button {
+  box-sizing: border-box;
+  min-height: 44px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: var(--fg);
+  color: var(--bg-deep);
+  padding: 10px 14px;
+  font: 550 14px/20px system-ui, sans-serif;
+  white-space: normal;
+  touch-action: manipulation;
+}
+#qr-pairing button.quiet {
+  border-color: var(--border);
+  background: var(--bg-deep);
+  color: var(--fg);
+}
+#qr-pairing button:focus-visible {
+  outline: 2px solid var(--fg-muted);
+  outline-offset: 2px;
+}
+#qr-pairing button:active { opacity: .76; }
+#qr-pairing [hidden] { display: none !important; }
+
+#qr-pairing .qr-scan { position: relative; }
+#qr-pairing .qr-scan::after {
+  content: ""; position: absolute; left: 50%; top: calc((100% - 29px) / 2);
+  width: 58%; aspect-ratio: 1; transform: translate(-50%, -50%);
+  border: 2px solid color-mix(in srgb, #fff 85%, transparent); border-radius: 14px;
+  box-shadow: 0 0 0 999px rgb(0 0 0 / 35%); pointer-events: none;
+}
+#qr-pairing .qr-scan:has(video[hidden])::after { display: none; }
+#qr-pairing video { overflow: hidden; clip-path: inset(0 round 9px); }
+#scan-server { margin: 0 0 4px !important; }
+
+#qr-pairing button.quiet {
+  background: color-mix(in srgb, var(--fg) 6%, var(--bg-surface));
+  border-color: color-mix(in srgb, var(--fg) 12%, var(--bg-surface));
+}
+#qr-pairing button:focus:not(:focus-visible) { outline: none; }

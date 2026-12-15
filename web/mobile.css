@@ -1,0 +1,107 @@
+/* Match Rune's oc-2 canvas palette in the HTML surfaces surrounding it. */
+.box, #offline .card {
+  color: var(--fg);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  overflow-wrap: anywhere;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+#connect, #stay, #notice, #extension {
+  width: min(390px, 100% - 32px);
+  margin-inline: auto;
+  padding: 20px;
+  font: 14px/21px system-ui, sans-serif;
+}
+#stay, #notice, #extension {
+  max-height: calc(100dvh - 84px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  overflow-y: auto;
+}
+#connect h1, #stay h2, #extension h2 {
+  margin: 0 0 14px;
+  font: 600 17px/23px system-ui, sans-serif;
+  letter-spacing: -.3px;
+}
+#connect label, #connect .limits, #notice span, #stay p, #extension p {
+  color: color-mix(in srgb, var(--fg) 72%, var(--bg-surface));
+  font: 13px/19px system-ui, sans-serif;
+}
+#connect label { margin: 14px 0 6px; }
+#connect input {
+  background: var(--bg-deep);
+  color: var(--fg);
+  font: 16px/22px system-ui, sans-serif;
+  border: 1px solid color-mix(in srgb, var(--fg) 18%, var(--bg-surface));
+  border-radius: 9px;
+  padding: 0 12px;
+  min-height: 46px;
+  caret-color: var(--fg);
+}
+#connect input::placeholder { color: var(--fg-muted); }
+#connect input:focus, .box button:focus-visible {
+  outline: 2px solid var(--fg-muted);
+  outline-offset: 2px;
+}
+#connect .error { color: light-dark(#af3030, #ff8989); }
+.box button, #connect button, #notice button, #stay button,
+#offline-retry, #update-reload, #update-dismiss {
+  box-sizing: border-box;
+  min-height: 44px;
+  height: auto;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: var(--fg);
+  color: var(--bg-deep);
+  padding: 10px 14px;
+  font: 550 14px/20px system-ui, sans-serif;
+  white-space: normal;
+  touch-action: manipulation;
+}
+.box button.quiet, #connect button.quiet, #stay button.quiet, #update-dismiss {
+  border-color: var(--border);
+  background: var(--bg-deep);
+  color: var(--fg);
+}
+#update-dismiss { font-size: 20px; padding: 0; min-width: 44px; }
+.box button:active { opacity: .76; }
+.box button:disabled { opacity: .5; }
+#connect button, #notice button { width: 100%; margin-top: 16px; }
+#extension::backdrop { background: rgb(0 0 0 / 58%); }
+#extension p { margin: 6px 0; }
+#extension strong { color: var(--fg); }
+#extension code { font-size: 12px; }
+#extension .actions, #stay .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+#extension button, #stay .actions button { flex: 1 1 105px; }
+@media (max-height: 440px) {
+  #connect { margin-block: 12px; }
+  #stay, #notice { top: 10px; max-height: calc(100dvh - 20px); }
+}
+#connect h1, #stay h2 { text-wrap: balance; }
+/* check.js injects its own styles after the initial page stylesheet. */
+body #check { background: var(--bg-deep); color: var(--fg); }
+body #check .step { background: var(--bg-surface); border-radius: 14px; }
+body #check input, body #check button {
+  background: var(--bg-surface);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+body #check button {
+  background: var(--fg);
+  color: var(--bg-deep);
+  font: 550 14px/20px system-ui, sans-serif;
+}
+
+#extensions-update {
+  position: fixed; z-index: 10; left: 12px; right: 12px;
+  top: calc(env(safe-area-inset-top) + 52px);
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px 14px;
+  font: 14px/20px system-ui, sans-serif;
+}
+#extensions-update span { flex: 1 1 160px; }
+#extensions-update .actions { display: flex; gap: 8px; }
+#extensions-update button { min-height: 40px; }
+
+#extension form:focus { outline: none; }

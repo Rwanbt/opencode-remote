@@ -1,0 +1,13 @@
+import { join } from "node:path";
+const out = Bun.argv[2];
+const file = join(out, "boot-auth.js");
+const source = await Bun.file(file).text();
+const marker = "url.value = at ?? (local ? '' : location.origin);";
+if (source.split(marker).length !== 2) throw new Error("Unexpected Rune login form");
+await Bun.write(file, source.replace(marker, `url.value = at ?? '';
+    url.placeholder = 'https://…/auth/connect/…';`));
+const page = join(out, "index.html");
+const html = await Bun.file(page).text();
+const css = await Bun.file(join(import.meta.dir, "mobile.css")).text();
+if (html.split("</style>").length !== 2) throw new Error("Unexpected Rune stylesheet");
+await Bun.write(page, html.replace("</style>", css + "\n</style>"));

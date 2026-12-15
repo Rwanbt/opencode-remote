@@ -1,0 +1,184 @@
+const hex = /^[a-f0-9]{64}$/;
+const validId = /^[a-z][a-z0-9-]{0,63}$/;
+const limit = 8 * 1024 * 1024;
+const sha = async bytes => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
+  b => b.toString(16).padStart(2, "0")).join("");
+
+async function rpc(server, authorization, readBody, signal, method, input, budget) {
+  const url = `${server}/api/rpc/rune.remote-ui/${method}`;
+  const response = await fetch(url, {
+    method: "POST", credentials: "omit", redirect: "error", cache: "no-store", signal,
+    headers: { Authorization: authorization, "Content-Type": "application/json" },
+    body: JSON.stringify({ input }),
+  });
+  if (!response.ok) throw new Error(`RPC ${method}: ${response.status}`);
+  const result = await readBody(response, url, budget.remaining);
+  if (result.exceeded || result.body.length > budget.remaining) throw new Error("Bundle too large");
+  budget.remaining -= result.body.length;
+  return JSON.parse(new TextDecoder().decode(result.body)).output;
+}
+
+async function verify(bundle, id, hash) {
+  if (bundle?.version !== 1 || bundle.id !== id || bundle.sourceHash !== hash ||
+      bundle.manifest?.id !== id || !Array.isArray(bundle.scripts) || !Array.isArray(bundle.assets) ||
+      !bundle.scripts.some(s => s.path === (bundle.manifest.entry ?? "init.js"))) return false;
+  for (const script of bundle.scripts) {
+    const bytes = Uint8Array.from(atob(script.bytecode), c => c.charCodeAt(0));
+    if (String.fromCharCode(...bytes.slice(0, 4)) !== "PSBC" || await sha(bytes) !== script.sha256) return false;
+  }
+  return true;
+}
+
+export async function collect(server, authorization, readBody, consent, current) {
+  const plugins = [];
+  const accepted = Object.create(null);
+  const target = new URL(server);
+  const usb = target.protocol === "http:" && target.hostname === "127.0.0.1" && target.port === "18792";
+  if ((!usb && target.protocol !== "https:") || target.username || target.password || target.search ||
+      target.hash || !authorization || !current()) return {plugins, accepted};
+  const signal = AbortSignal.timeout(8000);
+  const budget = {remaining: limit};
+  const call = (method, input) => rpc(server, authorization, readBody, signal, method, input, budget);
+  const pending = new Map();
+  const list = await call("list", {});
+  if (!Array.isArray(list?.plugins)) throw new Error("Invalid inventory");
+  for (const item of list.plugins.slice(0, 16)) {
+    if (!current() || signal.aborted) break;
+    if (item?.allowlisted === false) continue;
+    const {id, sourceHash} = item ?? {};
+    if (typeof id !== "string" || !validId.test(id) || typeof sourceHash !== "string" ||
+        !hex.test(sourceHash) || pending.has(id)) continue;
+    try {
+      const bundle = await call("bundle", {id, sourceHash});
+      if (!await verify(bundle, id, sourceHash) || !current()) continue;
+      // Bind acceptance to actual compiled bytes as well as the server and source revision.
+      const digest = await sha(new TextEncoder().encode(JSON.stringify(bundle)));
+      pending.set(id, {bundle, digest});
+    } catch {
+      console.warn("Rune Remote: extension ignorée", id);
+    }
+  }
+  // User interaction must not use up the network deadline for later plugins.
+  for (const [id, {bundle, digest}] of pending) {
+    if (!current()) break;
+    if (!await consent(server, id, digest, current) || !current()) continue;
+    accepted[id] = bundle.sourceHash;
+    plugins.push(bundle);
+  }
+  return {plugins, accepted};
+}
+
+async function approve(server, id, digest, current) {
+  const key = `rune.remote.consent:${JSON.stringify([server, id])}`;
+  if (localStorage.getItem(key) === digest) return true;
+  const dialog = document.createElement("dialog");
+  dialog.id = "extension";
+  dialog.className = "box";
+  dialog.setAttribute("aria-labelledby", "extension-title");
+  dialog.innerHTML = `<form method="dialog" tabindex="-1" autofocus>
+    <h2 id="extension-title">Charger cette extension ?</h2>
+    <strong></strong><p></p><p>Empreinte : <code></code></p>
+    <div class="actions">
+      <button class="quiet" value="cancel">Annuler</button>
+      <button value="allow">Charger</button>
+    </div>
+  </form>`;
+  dialog.querySelector("strong").textContent = id;
+  dialog.querySelector("p").textContent = server;
+  dialog.querySelector("code").textContent = digest.slice(0, 16);
+  document.body.append(dialog);
+  try {
+    const closed = new Promise(resolve => dialog.addEventListener("close", resolve, {once:true}));
+    dialog.showModal();
+    await closed;
+    if (dialog.returnValue !== "allow" || !current()) return false;
+  } finally {
+    dialog.remove();
+  }
+  localStorage.setItem(key, digest);
+  return true;
+}
+
+// Android task notifications: tell the shell which server to watch and whether a task runs.
+function watchTasks(server, authorization, current) {
+  const bridge = globalThis.RuneNotify;
+  if (!bridge || !current()) return;
+  bridge.watch(server, authorization);
+  const tick = async () => {
+    if (!current()) return;
+    try {
+      const r = await fetch(`${server}/api/session/active`, {credentials: "omit", redirect: "error", cache: "no-store", headers: {Authorization: authorization}});
+      if (r.ok) bridge.busy(Object.keys((await r.json()).data ?? {}).length > 0);
+    } catch {}
+    setTimeout(tick, document.hidden ? 15000 : 4000);
+  };
+  tick();
+}
+
+// New, updated or removed desktop extensions: offer a reload (Rune reads its bundles at boot).
+function watchExtensions(server, authorization, readBody, current, loaded) {
+  const key = items => items.filter(i => i?.allowlisted !== false).map(i => `${i.id}:${i.sourceHash}`).sort().join(",");
+  let shown = false;
+  const tick = async () => {
+    if (!current() || shown) return;
+    if (!document.hidden) {
+      try {
+        const budget = {remaining: 1 << 20};
+        const list = await rpc(server, authorization, readBody, AbortSignal.timeout(8000), "list", {}, budget);
+        if (Array.isArray(list?.plugins) && key(list.plugins) !== loaded && current()) {
+          shown = true;
+          const bar = document.createElement("div");
+          bar.id = "extensions-update";
+          bar.className = "box";
+          bar.setAttribute("role", "status");
+          bar.innerHTML = `<span>Extensions du PC modifiées</span><div class="actions"><button type="button" class="quiet">Plus tard</button><button type="button">Recharger</button></div>`;
+          const [later, reload] = bar.querySelectorAll("button");
+          later.onclick = () => bar.remove();
+          reload.onclick = () => location.reload();
+          document.body.append(bar);
+          return;
+        }
+      } catch {}
+    }
+    setTimeout(tick, 60000);
+  };
+  setTimeout(tick, 60000);
+}
+
+async function offerUpdate(server, authorization, readBody, current) {
+  try {
+    const installed = globalThis.RuneNotify?.versionCode?.() ?? 0;
+    const info = await rpc(server, authorization, readBody, AbortSignal.timeout(8000), "appVersion", {}, {remaining: 4096});
+    if (!info?.available || !(info.versionCode > installed) || !current()) return;
+    if (localStorage.getItem("rune.remote.dismissedVersion") === String(info.versionCode)) return;
+    const url = new URL(info.url);
+    if (url.protocol !== "https:") return;
+    const bar = document.createElement("div");
+    bar.id = "extensions-update";
+    bar.className = "box";
+    bar.setAttribute("role", "status");
+    bar.innerHTML = `<span></span><div class="actions"><button type="button" class="quiet">Plus tard</button><button type="button">Télécharger</button></div>`;
+    bar.querySelector("span").textContent = `Mise à jour disponible · ${String(info.versionName ?? info.versionCode)}`;
+    const [later, get] = bar.querySelectorAll("button");
+    later.onclick = () => { localStorage.setItem("rune.remote.dismissedVersion", String(info.versionCode)); bar.remove(); };
+    get.onclick = () => { location.href = url.href; };
+    document.body.append(bar);
+  } catch {}
+}
+
+export async function prepare(server, authorization, readBody, current) {
+  offerUpdate(server, authorization, readBody, current);
+  watchTasks(server, authorization, current);
+  globalThis.__runeRemotePlugins = "[]";
+  globalThis.__runeRemoteAccepted = "{}";
+  try {
+    const {plugins, accepted} = await collect(server, authorization, readBody, approve, current);
+    if (!current()) return;
+    globalThis.__runeRemotePlugins = JSON.stringify(plugins);
+    globalThis.__runeRemoteAccepted = JSON.stringify(accepted);
+    watchExtensions(server, authorization, readBody, current,
+      plugins.map(p => `${p.id}:${p.sourceHash}`).sort().join(","));
+  } catch {
+    console.warn("Rune Remote: catalogue indisponible, démarrage sans extensions distantes");
+  }
+}
