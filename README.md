@@ -3,7 +3,26 @@
 An independent Android client for OpenCode. Your computer runs the session. Your phone displays Rune Web and sends input over HTTPS. This project is not an official OpenCode release.
 
 **Status: 0.1.0 production release.** The APK installs as `opencode.rune.remote` beside older `ai.opencode.remote` and development clients. It has been tested on a Xiaomi Mi 10 Pro and a Xiaomi 14 Ultra. Known limitations: further refresh/performance optimization is a waived post-release target (heavy Mi 10 Pro sessions), and speech-to-text/text-to-speech belongs to an external plugin.
-See the [production readiness plan](docs/PRODUCTION_PLAN.md) for the branch policy, device acceptance matrix, performance gates and release reviews, and the [release checklist and report template](docs/RELEASE_CHECKLIST.md) for release-candidate and production sign-off.
+See the [architecture and technical reference](docs/ARCHITECTURE.md) for components, internals, security model and build pipeline, the [production readiness plan](docs/PRODUCTION_PLAN.md) for the branch policy, device acceptance matrix, performance gates and release reviews, and the [release checklist and report template](docs/RELEASE_CHECKLIST.md) for release-candidate and production sign-off.
+
+## Screenshots
+
+Screenshots of the packaged Rune Web UI rendered in a phone-sized viewport, captured against an isolated demo server with **fictional data** only (invented projects, conversations and server addresses — no personal data):
+
+<p align="center">
+  <img src="docs/screenshots/home.png" width="250" alt="Home screen with fictional projects and sessions">
+  <img src="docs/screenshots/session.png" width="250" alt="Conversation screen with fictional messages and a tool call">
+  <img src="docs/screenshots/servers.png" width="250" alt="Server settings screen with fictional server names and addresses">
+</p>
+<p align="center"><em>Accueil · Session · Serveurs</em></p>
+
+## Documentation
+
+- [Architecture and technical reference](docs/ARCHITECTURE.md) — Android shell, packaged Rune Web build and patches, server model, companion/plugin flow, storage and security map, build and verification.
+- [Embedded Android shell](embedded/README.md) — packaged origin, native bridge, credential vaults, APK build/signing/verification.
+- [PC companion](companion/README.md) — `rune.remote-ui` RPC contract, allowlist and bundle flow, update manifest.
+- [Plugin discovery bridge](bridge/README.md) — read-only Rune profile discovery and local packaging checks.
+- [Production readiness plan](docs/PRODUCTION_PLAN.md), [release checklist](docs/RELEASE_CHECKLIST.md) and [release report v0.1.0](docs/RELEASES/v0.1.0.md).
 
 ## Download v0.1.0
 
