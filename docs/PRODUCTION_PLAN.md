@@ -36,7 +36,7 @@ Rules for every test run:
 
 Run on every pull request to `dev`, and again on the release pull request to `main`:
 
-- [ ] Public repository tests: `bun test` (web, bridge, companion). Current baseline: 68 passing.
+- [ ] Public repository tests: `bun test` (web, bridge, companion). Current baseline: 82 passing, plus `embedded/test.sh` 38 host credential-vault checks.
 - [ ] Private/plugin repositories: all plugin tests must pass in their own repositories. The browser-preview plugin is approved separately from the Android APK.
 - [ ] Shell syntax checks for build and verification scripts; reject whitespace errors in patches.
 - [ ] Rune patches: `rune-mobile.patch` and `rune-engine.patch` must apply cleanly and reverse cleanly against the pinned revisions. Run the Rune image-retry test in the patched checkout.
@@ -45,6 +45,8 @@ Run on every pull request to `dev`, and again on the release pull request to `ma
 - [ ] Dependency and secret checks before each release candidate.
 
 Proposed automation: add a CI workflow limited to fast standalone checks first. Full native Rune builds are slow and need a prepared toolchain; run them on a release checklist or a self-hosted runner rather than pretending a lightweight CI job covers them.
+
+Current recorded baseline (2026-12-15, `dev` `296f17f`): public `bun test` 82 passed / 0 failed / 501 assertions across 8 files; `embedded/test.sh` 38 checks; private browser-preview plugin repository `main` `80a4bff` runs `bun test server/tests` (17 passed / 0 failed). The required `fast-checks` CI job runs the Bun suites, shell syntax, embedded credential tests, whitespace checks and both Rune patch checks.
 
 ## 4. Device acceptance matrix
 
@@ -57,7 +59,7 @@ Mark each case **Pass**, **Fail**, **Blocked** or **Not applicable**, with evide
 - [ ] Persistent login survives app restart and phone reboot; logout removes access and cannot reopen private sessions.
 - [ ] Server switch between two paired servers keeps sessions separated and updates title, files and terminal views.
 - [ ] Unreachable server or expired TLS shows a recoverable error; no endless spinner and no plaintext fallback.
-- [ ] Token is encrypted at rest and absent from logs, crash output and backup output. Verify by source review plus an on-device check where possible.
+- [ ] Token is encrypted at rest (Android Keystore AES-GCM for native task-watch credentials and the persistent WebView sign-in entry) and absent from logs, crash output and backup output. Source review and host tests pass; on-device verification remains required.
 
 ### B. Conversation and composer
 
@@ -91,7 +93,7 @@ This is a release blocker until repeated runs are clean, including the historica
 - [ ] New or updated plugin shows the “Extensions du PC modifiées” banner; reloading lists the new digest.
 - [ ] First load on Android shows the consent dialog with plugin name, source host and digest. Approve installs exactly the approved bundle and plugin works.
 - [ ] Refusal keeps the plugin disabled. Re-enabling or changing its files requires fresh consent. Tampered or unallowlisted bundles are rejected.
-- [ ] Verify the consent text actually exposes the plugin's requested capabilities, not just its identity.
+- [ ] Verify the consent dialog shows manifest details and digest and explains that Rune manifests declare no per-plugin capability list, so the bundle runs precompiled with the shared plugin-host service privileges (sessions, server, files, terminal, network, audio, secrets).
 - [ ] Browser preview plugin in its own repository: approved version opens, page title/address/proportions are correct, repeated captures remain visible, and errors recover without restarting the app.
 - [ ] Audio: with a real speech-to-text and text-to-speech plugin, microphone permission is requested, capture works, playback works, and changing audio output or backgrounding does not crash. Verify plugin audio APIs and Android bridge end to end.
 
@@ -145,21 +147,25 @@ Required work before performance sign-off:
 
 ### Phase 1 — Make evidence repeatable
 
-- [ ] Add fast PR checks (unit tests, shell syntax, patch checks) and keep their statuses required by branch protection.
-- [ ] Create a release checklist/report from this document with fields for build SHA-256, devices, WebView versions and evidence links.
-- [ ] Re-run the standalone test suites and record the commit used. Confirm which tests belong to the private plugin repositories and how they are run before a release.
+- [x] Add fast PR checks (unit tests, shell syntax, patch checks) and keep their statuses required by branch protection. (PR #10, #15; required context `fast-checks` on `dev` and `main`.)
+- [x] Create a release checklist/report from this document with fields for build SHA-256, devices, WebView versions and evidence links. (PR #8.)
+- [x] Re-run the standalone test suites and record the commit used. Confirm which tests belong to the private plugin repositories and how they are run before a release. (Recorded at `296f17f`: public `bun test` 82 pass, `embedded/test.sh` 38 checks; private browser-preview repo `80a4bff` runs `bun test server/tests`, 17 pass.)
 
 ### Phase 2 — Close functional blockers
 
-- [ ] Investigate the remaining untraced blank-gallery case from the offline test. Explain whether it is a layout, cached empty payload, page restore or request-state bug; add a regression test before closing.
+- [x] Investigate the remaining untraced blank-gallery case from the offline test. Explain whether it is a layout, cached empty payload, page restore or request-state bug; add a regression test before closing. (PR #16 fixed the request-state bug: reconnect only cleared `Failed`, leaving in-flight `Loading`/`Fetching` stuck blank; both are now cleared and 3 native reconnect tests pass, 2 failing before the fix. On-device offline cycles remain required in Phase 3.)
 - [ ] Execute all cases in section 4 on the latest accessible build, fixing failures through pull requests to `dev`. Do not mark a case passed from a debug/diagnostic build alone.
 - [ ] Complete the untested real-plugin audio flow and the still-unverified notification, update, consent, security and layout cases listed above.
+
+Progress note (2026-12-15, `dev` `296f17f`): consent privilege disclosure (#9), native task-watch encryption (#11), persistent WebView sign-in encryption (#13), and the blank-gallery fix (#16) are merged. The section 4 device matrix was not executed during this update: the Mi 10 Pro was locked in Doze and the Xiaomi 14 Ultra was disconnected. Real-plugin audio, notification/update lifecycle, layout/theme and on-device security checks remain open, so Phase 2 is not closed.
 
 ### Phase 3 — Performance and reliability sign-off
 
 - [ ] Meet or explicitly waive every performance gate in section 5 with measurements on both phones. A waiver requires the product owner's written acceptance and must be listed in release notes.
 - [ ] Complete at least three clean offline/online cycles per phone with zero stuck images, including the previously blank gallery. Any occurrence blocks the release candidate.
 - [ ] Test a release build under poor network conditions, background/foreground transitions and after reboot.
+
+Progress note (2026-12-15): the read-only CPU-canvas/gallery analysis is recorded on issue #7; no new device measurements were taken because the phones were unavailable. The performance gate and offline image cycles remain open; no release candidate is approved.
 
 ### Phase 4 — Release-candidate review
 
