@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="ai.opencode.remote.probe">
+<uses-permission android:name="android.permission.INTERNET"/>
+<uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34"/>
+<application android:networkSecurityConfig="@xml/network_security" android:label="Rune Probe" android:allowBackup="false" android:hardwareAccelerated="true">
+<activity android:name=".Probe" android:exported="true">
+<intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+</activity></application></manifest>

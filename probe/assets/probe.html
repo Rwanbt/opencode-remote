@@ -1,0 +1,32 @@
+<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1">
+<style>body{background:#121417;color:#ddd;font:17px sans-serif;padding:20px}pre{white-space:pre-wrap}</style>
+<h2>Rune · Android WebView</h2><pre></pre>
+<script>
+function report(key,value){
+  const line = key+" : "+value
+  document.querySelector("pre").textContent+=line+"\n"
+  console.log(line)
+}
+async function check(){
+  report("WebView",navigator.userAgent.match(/Chrome\/[\d.]+/)?.[0])
+  report("Secure context",isSecureContext)
+  report("Wasm",WebAssembly.validate(new Uint8Array([0,97,115,109,1,0,0,0])))
+  report("JSPI",typeof WebAssembly.Suspending==="function" && typeof WebAssembly.promising==="function")
+  report("Isolation",crossOriginIsolated)
+  report("WebGPU",!!navigator.gpu)
+  const adapter = await navigator.gpu?.requestAdapter()
+  report("GPU adapter",!!adapter)
+  if (!adapter) return
+  const device = await adapter.requestDevice()
+  device.pushErrorScope("validation")
+  const context = document.createElement("canvas").getContext("webgpu")
+  context.configure({device,format:navigator.gpu.getPreferredCanvasFormat()})
+  const encoder = device.createCommandEncoder()
+  encoder.beginRenderPass({colorAttachments:[{view:context.getCurrentTexture().createView(),loadOp:"clear",storeOp:"store",clearValue:[0,0,0,1]}]}).end()
+  device.queue.submit([encoder.finish()])
+  await device.queue.onSubmittedWorkDone()
+  report("GPU frame",(await device.popErrorScope())?.message ?? "OK")
+  device.destroy()
+}
+check().catch(error=>report("Error",String(error)))
+</script>
