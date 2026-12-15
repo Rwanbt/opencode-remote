@@ -163,6 +163,10 @@ for needle in evaluateJavascript; do
     if grep -aq "$needle" "$STAGE/classes.dex"; then fail "dex mentions forbidden bridge API: $needle"; fi
 done
 pass "no evaluateJavascript in dex; only the RuneNotify bridge (origin-checked)"
+for needle in sealCredential revealCredential; do
+    grep -aq "$needle" "$STAGE/classes.dex" || fail "dex is missing credential bridge method: $needle"
+done
+pass "dex carries the origin-checked sealCredential/revealCredential bridge methods"
 for needle in shouldInterceptRequest tauri.localhost application/wasm text/javascript font/woff2 application/manifest+json image/svg+xml; do
     grep -aq "$needle" "$STAGE/classes.dex" || fail "dex is missing expected string: $needle"
 done

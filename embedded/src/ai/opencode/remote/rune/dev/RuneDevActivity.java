@@ -18,15 +18,22 @@ import android.webkit.WebView;
  *
  * <p>Loads the app from the private packaged origin (EmbeddedAssets.ORIGIN, intercepted locally)
  * and lets it reach https OpenCode servers on the network. It holds no server address, token or
- * password of its own: credentials are only ever entered in the page's own sign-in form and kept
- * by the page's storage. This APK is a dev probe for ai.opencode.remote.rune.dev and does not
- * replace ai.opencode.remote.
+ * password of its own: credentials are only ever entered in the page's own sign-in form. The
+ * page's opt-in persistent credential is sealed through the origin-checked RuneNotify bridge
+ * (sealCredential/revealCredential) under a dedicated Android Keystore AES-GCM key; the bridge
+ * handles plaintext only transiently to seal or reveal it and never persists or logs it. This
+ * APK is a dev probe for ai.opencode.remote.rune.dev and does not replace ai.opencode.remote.
  */
 public final class RuneDevActivity extends Activity {
 
 
     private WebView web;
-    /** Narrow bridge for task notifications; accepted only from the packaged page. */
+
+    /** Dedicated Keystore alias for the page's opt-in sign-in credential (never the task-watch alias). */
+    private static final String SIGNIN_KEY_ALIAS = "signin-credentials";
+    private static final TaskWatchCrypto.KeyProvider SIGNIN_KEYS = new AndroidKeystoreKeyProvider(SIGNIN_KEY_ALIAS);
+
+    /** Narrow bridge for task notifications and origin-checked credential sealing; accepted only from the packaged page. */
     private final class Notify {
         // Read on the JavaBridge thread: must never wait for the UI thread, which would stall
         // the page (and scrolling) at every call.
@@ -60,6 +67,28 @@ public final class RuneDevActivity extends Activity {
         @android.webkit.JavascriptInterface
         public void busy(boolean value) {
             if (packaged()) running = value;
+        }
+
+        /**
+         * Seals a plaintext string into a versioned AES-GCM envelope. Origin-checked and
+         * fail-closed: returns null for any non-packaged caller or any error, and never logs
+         * plaintext.
+         */
+        @android.webkit.JavascriptInterface
+        public String sealCredential(String plaintext) {
+            if (!packaged() || plaintext == null) return null;
+            try { return TaskWatchCrypto.seal(plaintext, SIGNIN_KEYS.key()); } catch (Exception e) { return null; }
+        }
+
+        /**
+         * Opens a versioned AES-GCM envelope back to plaintext. Origin-checked and fail-closed:
+         * returns null for any non-packaged caller or any error, and never logs the envelope or
+         * its plaintext.
+         */
+        @android.webkit.JavascriptInterface
+        public String revealCredential(String envelope) {
+            if (!packaged() || envelope == null) return null;
+            try { return TaskWatchCrypto.open(envelope, SIGNIN_KEYS.key()); } catch (Exception e) { return null; }
         }
     }
 
