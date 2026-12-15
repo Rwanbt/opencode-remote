@@ -1,4 +1,4 @@
-# OpenCode Remote
+# opencode rune remote
 
 An independent Android client for OpenCode. Your computer runs the session. Your phone displays Rune Web and sends input over HTTPS. This project is not an official OpenCode release.
 

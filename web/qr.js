@@ -40,7 +40,7 @@ async function qrDetector() {
 
 function cameraError(error) {
   const name = error && error.name;
-  if (name === 'NotAllowedError' || name === 'SecurityError') return 'Accès caméra refusé. Autorisez la caméra dans les paramètres Android de Rune Dev.';
+  if (name === 'NotAllowedError' || name === 'SecurityError') return 'Accès caméra refusé. Autorisez la caméra dans les paramètres Android de opencode rune remote.';
   if (name === 'NotFoundError' || name === 'OverconstrainedError') return 'Aucune caméra utilisable sur cet appareil.';
   if (name === 'NotReadableError' || name === 'AbortError') return 'La caméra est occupée par une autre application.';
   return 'Caméra indisponible.';
