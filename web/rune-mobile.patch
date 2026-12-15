@@ -8,7 +8,7 @@ index 910be04..bdfab72 100644
   "session-view",
 + "wasm-bindgen-futures",
  ]
- 
+
  [[package]]
 @@ -3782,6 +3783,7 @@ dependencies = [
   "futures-lite",
@@ -569,11 +569,11 @@ index 5864dd1..7b02246 100644
              chevrons: k < 1,
              effort: k < 2,
 diff --git a/apps/desktop/src/workspace/servers/dialog.rs b/apps/desktop/src/workspace/servers/dialog.rs
-index dd6f680..4903d31 100644
+index dd6f680..9336373 100644
 --- a/apps/desktop/src/workspace/servers/dialog.rs
 +++ b/apps/desktop/src/workspace/servers/dialog.rs
 @@ -111,6 +111,8 @@ impl Session {
- 
+
  /// The open form and its fields.
  pub struct Dialog {
 +    #[cfg(target_arch = "wasm32")]
@@ -590,19 +590,81 @@ index dd6f680..4903d31 100644
              link: TextEdit::default(),
              url: TextEdit::default(),
              name: TextEdit::default(),
-@@ -168,6 +172,8 @@ pub fn open(s: &mut App, edit: Option<&str>, tx: &mut Tx) {
+@@ -159,15 +163,37 @@ fn sync_stamp() -> (u64, u64, u64) {
+     (super::version(), super::health::version(), super::runtime::version())
+ }
+
++fn primary_original(url: &str) -> Option<Original> {
++    let own = super::runtime::own_server().filter(|s| !s.is_local())?;
++    if own.base.trim_end_matches('/') != url.trim_end_matches('/') {
++        return None;
++    }
++    Some(Original {
++        url: own.base.trim_end_matches('/').to_owned(),
++        name: super::primary_name(&own.base),
++        username: None,
++        password: opencode_kit::local_service::password_for_base(&own.base).map(|pw| SecretString::new(pw)),
++        unauthorized: false,
++        primary: true,
++    })
++}
++
++fn find_original(url: &str) -> Option<Original> {
++    primary_original(url).or_else(|| super::find(url, original))
++}
++
+ /// Opens Add server, or Edit server for saved server `url`.
+ pub fn open(s: &mut App, edit: Option<&str>, tx: &mut Tx) {
+     tx.instant();
+-    let target = match edit.and_then(|url| super::find(url, original)) {
++    let target = match edit.and_then(find_original) {
+         Some(orig) => Target::Edit(orig),
+         None => Target::Add,
      };
      let state = State::new(target);
++    let primary = matches!(&state.target, Target::Edit(o) if o.primary);
      let d = s.kernel.slots.get_mut(&DIALOG);
 +    #[cfg(target_arch = "wasm32")]
 +    { d.scan = None; }
      d.link = TextEdit::new(&state.draft.link);
      d.url = TextEdit::new(&state.draft.url);
      d.name = TextEdit::new(&state.draft.name);
-@@ -243,6 +249,33 @@ fn dispatch_attempt(s: &mut App, attempt: u64, event: Event, tx: &mut Tx) {
+@@ -178,6 +204,10 @@ pub fn open(s: &mut App, edit: Option<&str>, tx: &mut Tx) {
+         pw.expose_secret(|text| d.password.replace_str(text));
+     }
+     focus_primary(d, state.method);
++    if primary {
++        d.url.focused = false;
++        d.name.focused = true;
++    }
+     d.session.step(SessionEvent::Open(state));
+     opencode_kernel::AppOverlays::on_overlay_opened(s, OVERLAY_ID, None);
+ }
+@@ -190,6 +220,7 @@ fn original(server: &super::Server) -> Original {
+         username: server.username.clone(),
+         password: server.password.as_deref().map(SecretString::new),
+         unauthorized: super::health::is_unauthorized(&key) || super::runtime::signed_out(&key),
++        primary: false,
+     }
+ }
+
+@@ -228,7 +259,7 @@ pub fn sync(s: &mut App, tx: &mut Tx) {
+     if let Session::Open(open) = &mut s.kernel.slots.get_mut(&DIALOG).session {
+         open.synced_stamp = sync_stamp();
+     }
+-    let now = super::find(&url, original);
++    let now = find_original(&url);
+     dispatch(s, Event::OriginalSynced(now), tx);
+ }
+
+@@ -243,6 +274,37 @@ fn dispatch_attempt(s: &mut App, attempt: u64, event: Event, tx: &mut Tx) {
      dispatch(s, event, tx);
  }
- 
+
++fn editing_primary(s: &App) -> bool {
++    s.kernel.slots.untracked(&DIALOG).session.state().is_some_and(|st| matches!(&st.target, Target::Edit(o) if o.primary))
++}
++
 +#[cfg(target_arch = "wasm32")]
 +fn scan_pairing(s: &mut App, _: &mut Tx) {
 +    use wasm_bindgen::{JsCast, JsValue};
@@ -633,31 +695,196 @@ index dd6f680..4903d31 100644
  fn submit_form(s: &mut App, tx: &mut Tx) {
      step_dialog(s, tx, |d| d.password.expose_secret(|pw| d.session.submit(pw)));
  }
-@@ -498,6 +531,11 @@ pub fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
-         body = body.child(group(g));
-     } else {
-         let mut g = vec![label(t!("server.connect.link")), field("dialog-server-link", &d.link, t!("server.connect.link.placeholder"), invalid, |s| &mut s.kernel.slots.get_mut(&DIALOG).link, Field::Link)];
-+        #[cfg(target_arch = "wasm32")]
-+        if matches!(state.target, Target::Add) {
-+            g.push(crate::widgets::button("Scanner un QR code", ButtonVariant::Neutral)
-+                .disabled(v.disabled).on_press(scan_pairing).build(k).key("dialog-server-qr"));
-+        }
+@@ -353,6 +415,10 @@ fn run(s: &mut App, effect: Effect, tx: &mut Tx) {
+         Effect::TimerStop => {}
+         // Settings' per-server pages follow the server saved (`onServerChange` selects it).
+         Effect::Save(Save::Add(mut server)) => {
++            if editing_primary(s) {
++                super::set_primary_name(&server.http.url, server.name.as_deref());
++                return;
++            }
+             // Re-pairing an address already in the registry keeps its display name (#64139).
+             if let Some(state) = s.kernel.slots.untracked(&DIALOG).session.state()
+                 && state.target == Target::Add
+@@ -368,6 +434,10 @@ fn run(s: &mut App, effect: Effect, tx: &mut Tx) {
+         }
+         // The edit moved the server: the registry keeps it at its new address only.
+         Effect::Save(Save::Replace { original, server }) => {
++            if editing_primary(s) {
++                super::set_primary_name(&original, server.name.as_deref());
++                return;
++            }
+             let old_key = super::key_for_url(&original);
+             let new_key = super::key_for_url(&server.http.url);
+             follow(s, &server.http.url);
+@@ -492,32 +562,47 @@ pub fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
+         );
+     }
+     let invalid = v.error.is_some();
+-    if state.method == Method::Password {
+-        let mut g = vec![label(t!("dialog.server.add.url")), field("dialog-server-url", &d.url, t!("dialog.server.add.placeholder"), invalid, |s| &mut s.kernel.slots.get_mut(&DIALOG).url, Field::Url)];
++    let primary = matches!(&state.target, Target::Edit(o) if o.primary);
++    let name_field = field("dialog-server-name", &d.name, t!("dialog.server.add.namePlaceholder"), false, |s| &mut s.kernel.slots.get_mut(&DIALOG).name, Field::Name);
++    if primary {
++        // The mobile client's connected server only needs a display name; address and credentials
++        // stay bound to the launch connection.
++        let mut g = vec![label(t!("dialog.server.add.name")), name_field];
          g.extend(error);
          body = body.child(group(g));
+     } else {
+-        let mut g = vec![label(t!("server.connect.link")), field("dialog-server-link", &d.link, t!("server.connect.link.placeholder"), invalid, |s| &mut s.kernel.slots.get_mut(&DIALOG).link, Field::Link)];
+-        g.extend(error);
+-        body = body.child(group(g));
+-    }
+-    body = body.child(group(vec![label(t!("dialog.server.add.name")), field("dialog-server-name", &d.name, t!("dialog.server.add.namePlaceholder"), false, |s| &mut s.kernel.slots.get_mut(&DIALOG).name, Field::Name)]));
+-    if state.method == Method::Password {
+-        let password_field = secret_field(k, &d.password, t!("dialog.server.add.passwordPlaceholder"), v.disabled);
+-        body = body.child(group(vec![
+-            label(t!("dialog.server.add.password")),
+-            password_field,
+-            hint(t!("server.connect.password.hint")),
+-        ]));
++        if state.method == Method::Password {
++            let mut g = vec![label(t!("dialog.server.add.url")), field("dialog-server-url", &d.url, t!("dialog.server.add.placeholder"), invalid, |s| &mut s.kernel.slots.get_mut(&DIALOG).url, Field::Url)];
++            g.extend(error);
++            body = body.child(group(g));
++        } else {
++            let mut g = vec![label(t!("server.connect.link")), field("dialog-server-link", &d.link, t!("server.connect.link.placeholder"), invalid, |s| &mut s.kernel.slots.get_mut(&DIALOG).link, Field::Link)];
++            #[cfg(target_arch = "wasm32")]
++            if matches!(state.target, Target::Add) {
++                g.push(crate::widgets::button("Scanner un QR code", ButtonVariant::Neutral)
++                    .disabled(v.disabled).on_press(scan_pairing).build(k).key("dialog-server-qr"));
++            }
++            g.extend(error);
++            body = body.child(group(g));
++        }
++        body = body.child(group(vec![label(t!("dialog.server.add.name")), name_field]));
++        if state.method == Method::Password {
++            let password_field = secret_field(k, &d.password, t!("dialog.server.add.passwordPlaceholder"), v.disabled);
++            body = body.child(group(vec![
++                label(t!("dialog.server.add.password")),
++                password_field,
++                hint(t!("server.connect.password.hint")),
++            ]));
++        }
++        // `ConnectMethodSwitch`: quiet, as a pairing link is the way in and the password the fallback.
++        let (prompt, other, next) = match state.method {
++            Method::Link => (t!("server.connect.password.prompt"), t!("server.connect.password.use"), Method::Password),
++            Method::Password => (t!("server.connect.link.prompt"), t!("server.connect.link.use"), Method::Link),
++        };
++        let switch = crate::widgets::button(other, ButtonVariant::GhostMuted).disabled(v.disabled).on_press(move |s: &mut App, tx: &mut Tx| dispatch(s, Event::MethodChanged(next), tx)).build(k).key("dialog-server-method");
++        // `ConnectMethodSwitch class="-mt-4"` (`servers/connect/dialog.tsx:205-209`): 8 under the fields, not 24.
++        body = body.child(row().key("server-connect-method").w_full().min_h(28.0).mt(-16.0).gap(4.0).center_y().wrap().child(text(prompt).font(rune::TextStyle::new(13.0, 440.0).lh(20.0)).color(p.faint)).child(switch));
      }
+-    // `ConnectMethodSwitch`: quiet, as a pairing link is the way in and the password the fallback.
+-    let (prompt, other, next) = match state.method {
+-        Method::Link => (t!("server.connect.password.prompt"), t!("server.connect.password.use"), Method::Password),
+-        Method::Password => (t!("server.connect.link.prompt"), t!("server.connect.link.use"), Method::Link),
+-    };
+-    let switch = crate::widgets::button(other, ButtonVariant::GhostMuted).disabled(v.disabled).on_press(move |s: &mut App, tx: &mut Tx| dispatch(s, Event::MethodChanged(next), tx)).build(k).key("dialog-server-method");
+-    // `ConnectMethodSwitch class="-mt-4"` (`servers/connect/dialog.tsx:205-209`): 8 under the fields, not 24.
+-    body = body.child(row().key("server-connect-method").w_full().min_h(28.0).mt(-16.0).gap(4.0).center_y().wrap().child(text(prompt).font(rune::TextStyle::new(13.0, 440.0).lh(20.0)).color(p.faint)).child(switch));
+     let title = match state.target {
+         Target::Add => t!("dialog.server.add.title"),
+         Target::Edit(_) => t!("dialog.server.edit.title"),
+diff --git a/apps/desktop/src/workspace/servers/mod.rs b/apps/desktop/src/workspace/servers/mod.rs
+index fd414ce..cd57dd7 100644
+--- a/apps/desktop/src/workspace/servers/mod.rs
++++ b/apps/desktop/src/workspace/servers/mod.rs
+@@ -215,10 +215,18 @@ pub enum Health {
+
+ /// The saved address-added server list, shared by every window (they all run on the app's
+ /// thread). Health probing is owned by [`health`].
++/// Custom display name of the app's primary remote server, keyed by its exact address.
++#[derive(Clone)]
++struct PrimaryName {
++    url: String,
++    name: String,
++}
++
+ #[derive(Default)]
+ struct Registry {
+     loaded: bool,
+     list: Vec<Server>,
++    primary: Option<PrimaryName>,
+ }
+
+ thread_local! {
+@@ -231,6 +239,7 @@ fn with<R>(f: impl FnOnce(&mut Registry) -> R) -> R {
+         if !r.loaded {
+             r.loaded = true;
+             r.list = load();
++            r.primary = load_primary_name();
+         }
+         f(r)
+     })
+@@ -266,6 +275,37 @@ pub(super) fn find<R>(url: &str, f: impl FnOnce(&Server) -> R) -> Option<R> {
+     })
+ }
+
++/// The custom name of the app's primary remote server when it was renamed in Settings.
++pub(crate) fn primary_name(url: &str) -> Option<String> {
++    let url = url.trim_end_matches('/');
++    with(|r| r.primary.as_ref().filter(|p| p.url == url).map(|p| p.name.clone()))
++}
++
++/// Renames the app's primary remote server; None or a blank name restores its address label.
++/// Stored beside `server.list` in `opencode.global.dat`'s `server` global as `primary: {url, name}`.
++pub(crate) fn set_primary_name(url: &str, name: Option<&str>) {
++    let url = url.trim_end_matches('/').to_owned();
++    let value = name.map(str::trim).filter(|n| !n.is_empty()).map(|n| PrimaryName { url, name: n.to_owned() });
++    crate::storage::update("opencode.global.dat", "server", |m| match &value {
++        Some(p) => {
++            m.insert("primary".into(), serde_json::json!({ "url": p.url, "name": p.name }));
++        }
++        None => {
++            m.remove("primary");
++        }
++    });
++    with(|r| r.primary = value);
++    changed();
++}
++
++fn load_primary_name() -> Option<PrimaryName> {
++    let v = crate::storage::json("opencode.global.dat", "server")?;
++    let p = v.get("primary")?;
++    let url = p["url"].as_str()?.trim_end_matches('/');
++    let name = p["name"].as_str()?.trim();
++    (!url.is_empty() && !name.is_empty()).then(|| PrimaryName { url: url.to_owned(), name: name.to_owned() })
++}
++
+ /// The saved list: Desktop's global `server.list`, each `{type: "http", http: {url, username?, password?}, displayName}`.
+ fn load() -> Vec<Server> {
+     let Some(v) = crate::storage::json("opencode.global.dat", "server") else { return Vec::new() };
+diff --git a/apps/desktop/src/workspace/servers/registry.rs b/apps/desktop/src/workspace/servers/registry.rs
+index a602909..c0c7037 100644
+--- a/apps/desktop/src/workspace/servers/registry.rs
++++ b/apps/desktop/src/workspace/servers/registry.rs
+@@ -70,7 +70,10 @@ pub fn list(s: &App) -> Vec<Entry> {
+         if let Some(auth) = own.as_ref().and_then(|o| o.auth_header()) {
+             own_http = own_http.with_password(auth);
+         }
+-        out.push(Entry { conn: ServerConn::Sidecar { http: own_http, display_name: None, label: None }, name: String::new() });
++        // A primary slot bound to a remote server can be renamed in Settings like a saved server.
++        let display_name = own.as_ref().filter(|o| !o.is_local()).and_then(|o| crate::servers::primary_name(&o.base));
++        let conn = ServerConn::Sidecar { http: own_http, display_name: display_name.clone(), label: None };
++        out.push(Entry { conn, name: display_name.unwrap_or_default() });
+     }
+     for x in crate::servers::list() {
+         let name = x.label();
 diff --git a/crates/opencode-plugin-runtime/Cargo.toml b/crates/opencode-plugin-runtime/Cargo.toml
 index 3d57b54..3506bbd 100644
 --- a/crates/opencode-plugin-runtime/Cargo.toml
 +++ b/crates/opencode-plugin-runtime/Cargo.toml
 @@ -46,6 +46,10 @@ tungstenite = { version = "0.28", default-features = false, features = ["handsha
- 
+
  [target.'cfg(target_arch = "wasm32")'.dependencies]
  getrandom = { version = "0.3", features = ["wasm_js"] }
 +js-sys = "0.3"
 +wasm-bindgen = "0.2"
 +wasm-bindgen-futures = "0.4"
 +web-sys = { version = "0.3", features = ["AudioBuffer", "AudioBufferSourceNode", "AudioContext", "AudioDestinationNode", "AudioNode", "AudioParam", "AudioProcessingEvent", "AudioScheduledSourceNode", "BaseAudioContext", "DomException", "EventTarget", "GainNode", "MediaDeviceInfo", "MediaDeviceKind", "MediaDevices", "MediaStream", "MediaStreamAudioSourceNode", "MediaStreamConstraints", "MediaStreamTrack", "Navigator", "Response", "ScriptProcessorNode", "SpeechSynthesis", "SpeechSynthesisUtterance", "SpeechSynthesisVoice", "Window", "console"] }
- 
+
  [target.'cfg(unix)'.dependencies]
  libc = "0.2"
 diff --git a/crates/opencode-plugin-runtime/src/audio/capture.rs b/crates/opencode-plugin-runtime/src/audio/capture.rs
@@ -665,9 +892,9 @@ index e8b896a..57114d2 100644
 --- a/crates/opencode-plugin-runtime/src/audio/capture.rs
 +++ b/crates/opencode-plugin-runtime/src/audio/capture.rs
 @@ -6,17 +6,14 @@
- 
+
  #![forbid(unsafe_code)]
- 
+
 -#[cfg(not(target_arch = "wasm32"))]
  mod encoding;
  #[cfg(not(target_arch = "wasm32"))]
@@ -675,7 +902,7 @@ index e8b896a..57114d2 100644
  mod platform;
 -#[cfg(not(target_arch = "wasm32"))]
  mod sink;
- 
+
  #[cfg(not(target_arch = "wasm32"))]
  use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 -#[cfg(not(target_arch = "wasm32"))]
@@ -685,14 +912,14 @@ index e8b896a..57114d2 100644
 @@ -25,25 +22,19 @@ use opencode_plugin_spec::AudioCaptureFormat;
  #[cfg(not(target_arch = "wasm32"))]
  use rune_psychoscript::{Completer, Data};
- 
+
 -#[cfg(not(target_arch = "wasm32"))]
  pub(super) use encoding::{encode_capture, pcm16_bytes_to_wav};
  #[cfg(not(target_arch = "wasm32"))]
  pub(super) use platform::{list_input_devices, start_platform_capture};
 -#[cfg(not(target_arch = "wasm32"))]
  pub(super) use sink::CaptureSink;
- 
+
  /// Maximum captured PCM payload (32 MiB = 16M i16 samples).
 -#[cfg(not(target_arch = "wasm32"))]
  pub const MAX_CAPTURE_BYTES: usize = 32 * 1024 * 1024;
@@ -702,7 +929,7 @@ index e8b896a..57114d2 100644
  /// Maximum combined byte size of unconsumed capture buffers retained per window (64 MiB).
 -#[cfg(not(target_arch = "wasm32"))]
  const MAX_PENDING_BUFFER_BYTES: usize = 64 * 1024 * 1024;
- 
+
  /// Bounded store of off-thread encoded capture buffers waiting for `StopAsync` retrieval.
 -#[cfg(not(target_arch = "wasm32"))]
  #[derive(Default)]
@@ -711,7 +938,7 @@ index e8b896a..57114d2 100644
 @@ -51,7 +42,6 @@ pub(super) struct PendingBuffers {
      total_bytes: usize,
  }
- 
+
 -#[cfg(not(target_arch = "wasm32"))]
  impl PendingBuffers {
      pub(super) fn insert(&mut self, token: u64, plugin: String, vm: Option<u64>, bytes: Vec<u8>) {
@@ -722,12 +949,12 @@ index e8b896a..57114d2 100644
  }
 -#[cfg(not(target_arch = "wasm32"))]
  const MAX_CAPTURE_SAMPLES: usize = MAX_CAPTURE_BYTES / 2;
- 
+
  /// Validated capture configuration from `AudioCaptureOptions`.
 @@ -133,7 +122,6 @@ impl CaptureConfig {
          Self { device_id, sample_rate, channels, format, max_seconds }
      }
- 
+
 -    #[cfg(not(target_arch = "wasm32"))]
      pub(super) fn max_samples(&self) -> usize {
          (self.sample_rate as usize)
@@ -765,19 +992,19 @@ index 777f4af..d60a15a 100644
          {
 @@ -198,14 +203,20 @@ impl Audio {
      }
- 
+
      pub fn pause(&mut self, plugin: &str) {
 +        #[cfg(target_arch = "wasm32")]
 +        self.web.pause(plugin);
          self.apply_playback(PlaybackEvent::PauseOwned { plugin: plugin.to_owned() });
      }
- 
+
      pub fn resume(&mut self, plugin: &str) {
 +        #[cfg(target_arch = "wasm32")]
 +        self.web.resume(plugin);
          self.apply_playback(PlaybackEvent::ResumeOwned { plugin: plugin.to_owned() });
      }
- 
+
      pub fn stop(&mut self, plugin: &str) {
 +        #[cfg(target_arch = "wasm32")]
 +        self.web.stop(plugin);
@@ -791,12 +1018,12 @@ index 6976c87..a77263e 100644
 @@ -3,7 +3,9 @@
  #[cfg(not(target_arch = "wasm32"))]
  use std::sync::{Arc, atomic::AtomicBool};
- 
+
 -use rune_psychoscript::{Completer, Data};
 +use rune_psychoscript::Completer;
 +#[cfg(not(target_arch = "wasm32"))]
 +use rune_psychoscript::Data;
- 
+
  use super::{Audio, CaptureConfig, CaptureLevel};
  use super::capture::CaptureEvent;
 @@ -19,7 +21,7 @@ impl Audio {
@@ -840,13 +1067,13 @@ index 6976c87..a77263e 100644
          {
 @@ -129,14 +128,15 @@ impl Audio {
      }
- 
+
      pub fn cancel_capture(&mut self, plugin: &str, capture_id: u64) {
 +        #[cfg(target_arch = "wasm32")]
 +        self.web.cancel_capture(plugin, capture_id);
          self.apply_capture(CaptureEvent::CancelOwned { plugin: plugin.to_owned(), capture_id });
      }
- 
+
      pub fn is_capturing(&self, plugin: &str, capture_id: u64) -> bool {
          #[cfg(target_arch = "wasm32")]
          {
@@ -875,7 +1102,7 @@ index 3d56235..3f217ef 100644
  mod native;
 +#[cfg(target_arch = "wasm32")]
 +mod web;
- 
+
  #[cfg(not(target_arch = "wasm32"))]
  use std::path::PathBuf;
 @@ -81,6 +83,8 @@ pub struct Audio {
@@ -885,10 +1112,10 @@ index 3d56235..3f217ef 100644
 +    #[cfg(target_arch = "wasm32")]
 +    web: web::WebAudio,
  }
- 
+
  #[cfg(not(target_arch = "wasm32"))]
 @@ -97,6 +101,8 @@ fn drain_locked<T>(queue: &Mutex<Vec<T>>) -> Vec<T> {
- 
+
  impl Drop for Audio {
      fn drop(&mut self) {
 +        #[cfg(target_arch = "wasm32")]
@@ -903,7 +1130,7 @@ index 3d56235..3f217ef 100644
 -        let _ = waker;
 +        self.web.set_waker(waker);
      }
- 
+
      /// Whether `plugin` currently owns active TTS speech, clip playback, or microphone capture.
      pub fn is_busy_for(&self, plugin: &str) -> bool {
          #[cfg(target_arch = "wasm32")]
@@ -926,13 +1153,13 @@ index 3d56235..3f217ef 100644
          {
 @@ -213,6 +217,8 @@ impl Audio {
      }
- 
+
      pub fn stop_speaking(&mut self, plugin: &str) {
 +        #[cfg(target_arch = "wasm32")]
 +        self.web.stop_speaking(plugin);
          self.apply_speech(SpeechEvent::StopOwned { plugin: plugin.to_owned() });
      }
- 
+
 @@ -264,7 +270,7 @@ impl Audio {
      /// Lists installed OS TTS voices off the UI thread (`Audio:VoicesAsync`).
      pub fn voices(&self, done: Completer) {
@@ -944,7 +1171,7 @@ index 3d56235..3f217ef 100644
              Data::List(
 @@ -283,6 +289,8 @@ impl Audio {
      }
- 
+
      pub fn reap_vm(&mut self, plugin: &str, keep_vm: Option<u64>) {
 +        #[cfg(target_arch = "wasm32")]
 +        self.web.reap_vm(plugin, keep_vm);
@@ -977,14 +1204,14 @@ index 97c67a6..94cfb9f 100644
 @@ -374,13 +374,12 @@ fn cancel_clip(clip: ActiveClip) {
      }
  }
- 
+
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
  pub(super) enum MimeKind {
      Ext(&'static str),
      Pcm16 { sample_rate: u32, channels: u16 },
  }
- 
+
 -#[cfg(not(target_arch = "wasm32"))]
  pub(super) fn parse_audio_mime(mime: &str) -> Option<MimeKind> {
      let mut parts = mime.split(';');
@@ -1659,7 +1886,7 @@ index d42c200..6411b40 100644
 @@ -59,6 +59,62 @@ impl Catalogs {
      }
  }
- 
+
 +/// Packs a remote bundle's `locales/<lang>.json` files into the table `Table` reads, using the
 +/// same layout `apps/desktop/build.rs` emits for built-ins (`fill/<lang>` under the plugin's own
 +/// `<lang>`). The `wasm32` remote plugin loader gets its assets as text at runtime, so it builds
@@ -1719,6 +1946,156 @@ index d42c200..6411b40 100644
  impl Folder {
      /// Language `lang`'s strings, parsed on first use; None when the plugin has no file for it.
      fn language(&self, lang: &str) -> Option<Catalog> {
+diff --git a/crates/opencode-runtime/src/server_machine.rs b/crates/opencode-runtime/src/server_machine.rs
+index ceca3c5..16f60f2 100644
+--- a/crates/opencode-runtime/src/server_machine.rs
++++ b/crates/opencode-runtime/src/server_machine.rs
+@@ -49,6 +49,8 @@ pub struct Original {
+     pub username: Option<String>,
+     pub password: Option<SecretString>,
+     pub unauthorized: bool,
++    /// The app's primary remote server, whose display name is stored apart from the saved list.
++    pub primary: bool,
+ }
+
+ impl fmt::Debug for Original {
+@@ -59,6 +61,7 @@ impl fmt::Debug for Original {
+             .field("username", &self.username.as_ref().map(|_| "[REDACTED]"))
+             .field("password", &self.password)
+             .field("unauthorized", &self.unauthorized)
++            .field("primary", &self.primary)
+             .finish()
+     }
+ }
+@@ -321,19 +324,37 @@ impl State {
+         };
+         let password = (!password.is_empty()).then_some(password);
+         let name = Some(self.draft.name.trim().to_owned()).filter(|n| !n.is_empty());
+-        // Nothing changed: close, unless the server rejects these credentials, so saving checks them.
+-        if let Target::Edit(o) = &self.target
+-            && !o.unauthorized
+-            && url == o.url
+-            && name == o.name
+-            && match (password, o.password.as_ref()) {
+-                (None, None) => true,
+-                (Some(pw), Some(orig)) => orig.ct_eq_str(pw),
+-                _ => false,
++        // Same address and credentials: an unchanged form closes, while a rename saves directly
++        // without requiring the server to answer. An unauthorized server still goes through the
++        // check so saving can validate its credentials.
++        let unchanged_credentials = match &self.target {
++            Target::Edit(o) => {
++                !o.unauthorized
++                    && url == o.url
++                    && match (password, o.password.as_ref()) {
++                        (None, None) => true,
++                        (Some(pw), Some(orig)) => orig.ct_eq_str(pw),
++                        _ => false,
++                    }
+             }
+-        {
++            Target::Add => false,
++        };
++        if unchanged_credentials {
++            let unchanged_name = matches!(&self.target, Target::Edit(o) if name == o.name);
++            if unchanged_name {
++                self.close();
++                return vec![Effect::Close { saved: false }];
++            }
++            let username = match &self.target {
++                Target::Edit(o) => o.username.clone(),
++                Target::Add => None,
++            };
++            let server = Saved {
++                http: Http { url, username, password: password.map(SecretString::new) },
++                name,
++            };
+             self.close();
+-            return vec![Effect::Close { saved: false }];
++            return vec![Effect::Save(Save::Add(server)), Effect::Close { saved: true }];
+         }
+         let username = match &self.target {
+             Target::Edit(o) if password.is_some() && url == o.url => o.username.clone(),
+@@ -395,3 +416,79 @@ pub fn view(s: &State) -> View {
+         error: s.error().cloned(),
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn edit_state(unauthorized: bool) -> State {
++        State::new(Target::Edit(Original {
++            url: "https://server.example".into(),
++            name: Some("Old".into()),
++            username: Some("opencode".into()),
++            password: Some(SecretString::new("secret")),
++            unauthorized,
++            primary: false,
++        }))
++    }
++
++    #[test]
++    fn rename_saves_without_connecting() {
++        let mut state = edit_state(false);
++        assert!(state.step(Event::FieldChanged(Field::Name, "New".into())).is_empty());
++        let effects = state.submit("secret");
++        assert_eq!(state.status, Status::Closed);
++        assert_eq!(effects.len(), 2);
++        match &effects[0] {
++            Effect::Save(Save::Add(saved)) => {
++                assert_eq!(saved.name.as_deref(), Some("New"));
++                assert_eq!(saved.http.url, "https://server.example");
++                assert_eq!(saved.http.username.as_deref(), Some("opencode"));
++                assert!(saved.http.password.as_ref().is_some_and(|pw| pw.ct_eq_str("secret")));
++            }
++            other => panic!("expected Save, got {other:?}"),
++        }
++        assert!(matches!(effects[1], Effect::Close { saved: true }));
++    }
++
++    #[test]
++    fn unchanged_edit_closes_without_saving() {
++        let mut state = edit_state(false);
++        let effects = state.submit("secret");
++        assert_eq!(state.status, Status::Closed);
++        assert!(matches!(effects.as_slice(), [Effect::Close { saved: false }]));
++    }
++
++    #[test]
++    fn address_change_still_checks_the_server() {
++        let mut state = edit_state(false);
++        assert!(state.step(Event::FieldChanged(Field::Name, "New".into())).is_empty());
++        assert!(state.step(Event::FieldChanged(Field::Url, "https://other.example".into())).is_empty());
++        let effects = state.submit("secret");
++        assert!(matches!(
++            effects.as_slice(),
++            [Effect::ConnectHttp { http, .. }, Effect::TimerStart { .. }]
++                if http.url == "https://other.example" && http.password.is_some()
++        ));
++    }
++
++    #[test]
++    fn password_change_or_unauthorized_server_still_checks() {
++        let mut state = edit_state(false);
++        assert!(state.step(Event::FieldChanged(Field::Name, "New".into())).is_empty());
++        let effects = state.submit("different");
++        assert!(matches!(
++            effects.as_slice(),
++            [Effect::ConnectHttp { .. }, Effect::TimerStart { .. }]
++        ));
++
++        let mut state = edit_state(true);
++        assert!(state.step(Event::FieldChanged(Field::Name, "New".into())).is_empty());
++        assert!(state.step(Event::MethodChanged(Method::Password)).is_empty());
++        let effects = state.submit("secret");
++        assert!(matches!(
++            effects.as_slice(),
++            [Effect::ConnectHttp { .. }, Effect::TimerStart { .. }]
++        ));
++    }
++}
 diff --git a/crates/opencode-ui/src/style.rs b/crates/opencode-ui/src/style.rs
 index fc73d96..4999619 100644
 --- a/crates/opencode-ui/src/style.rs
@@ -1755,7 +2132,7 @@ index e6a53ca..088bbd6 100644
      visibility: Arc<Mutex<VisibilityMode>>,
  }
 @@ -194,16 +197,17 @@ impl Media {
- 
+
          #[cfg(target_arch = "wasm32")]
          {
 -            let (state, landed, version, visibility, hash) = (
@@ -1777,7 +2154,7 @@ index e6a53ca..088bbd6 100644
 @@ -235,6 +239,24 @@ impl Media {
          }
      }
- 
+
 +    /// The server answers again: reads that failed while it was away, and reads still in flight,
 +    /// are asked for anew the next time their image is drawn (`get` answers a kept `Failed` or
 +    /// `Loading` forever). A read that hung offline otherwise stays `Loading` — an empty tile —
@@ -1797,7 +2174,7 @@ index e6a53ca..088bbd6 100644
 +    }
 +
      pub(in crate::images) fn has_ready(&self) -> bool { self.lock_state().values().any(|v| matches!(v, Fetched::Ready(_))) }
- 
+
      /// Drops fetched-but-unconsumed `Fetched::Ready` bytes that never entered `refs` (for example
 @@ -319,6 +341,7 @@ fn fetch_into_state_web(
      state: &Mutex<FxHashMap<String, Fetched>>,
@@ -1903,7 +2280,7 @@ index 0019544..c2b02e3 100644
 @@ -215,6 +215,21 @@ impl MdStore {
          self.changed();
      }
- 
+
 +    /// Pictures that failed, and reads still in flight, are asked for again
 +    /// (`MediaStore::reconnected`). A read that hung offline would otherwise stay `Fetching`
 +    /// (its alt text) for the app's whole life.
@@ -1953,7 +2330,7 @@ index 17d3f9c..2f46aa5 100644
 +++ b/crates/session-view/src/images/menu.rs
 @@ -55,7 +55,15 @@ pub fn on_image<S: TimelineHost>(e: El, d: Dragged, message: Option<&str>) -> El
  }
- 
+
  /// `e`, message `message`'s face, opens its menu on a right-click.
 +///
 +/// OpenCode Remote (web, touch pointer): left alone, so a long press reaches Rune's own
@@ -1974,7 +2351,7 @@ index e2d9534..30a2bb6 100644
 @@ -432,6 +432,13 @@ impl MediaStore {
          }
      }
- 
+
 +    /// The server answers again after being away: attachment, tool-result and Markdown pictures
 +    /// that failed meanwhile are asked for again. `retry` does the same for one pressed tile.
 +    pub fn reconnected(&self) {
@@ -2017,7 +2394,7 @@ index 1bf19d7..0f1f73f 100644
 +++ b/crates/session-view/src/pickers/manage.rs
 @@ -203,10 +203,10 @@ const TITLE: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
  const DESCRIPTION: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
- 
+
  impl super::Pickers {
 -    /// Opens Manage models with an empty search, its field taking the keys.
 +    /// Opens Manage models with an empty search.
@@ -2027,7 +2404,7 @@ index 1bf19d7..0f1f73f 100644
 +        search.focused = opencode_ui::style::autofocus_picker_search();
          self.manage = Some(Manage { search, collapsed: HashSet::new(), menu: None, paint: PaintTracker::default() });
      }
- 
+
 @@ -412,7 +412,7 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
                  // title and its description, and Connect an integration at its end.
                  .child(row().key("manage-models-header").w_full().pt(14.0).px(16.0).pb(8.0)
@@ -2047,7 +2424,7 @@ index 1bf19d7..0f1f73f 100644
 -    rune::memo(format!("manage-{}", m.key), h.finish(), || build_manage_row::<S>(p, m, shown))
 +    rune::memo(format!("manage-{}", m.key), h.finish(), || build_manage_row::<S>(p, m, shown, touch))
  }
- 
+
 -fn build_manage_row<S: PickerHost>(p: &Pal, m: &Model, shown: bool) -> El {
 +fn build_manage_row<S: PickerHost>(p: &Pal, m: &Model, shown: bool, touch: bool) -> El {
      let key = m.key.to_string();
@@ -2114,13 +2491,13 @@ index 39c2509..802a0bd 100644
 @@ -20,6 +20,9 @@ rune-theme-opencode.workspace = true
  serde_json.workspace = true
  session-view = { path = "../../crates/session-view" }
- 
+
 +[target.'cfg(target_arch = "wasm32")'.dependencies]
 +wasm-bindgen-futures = "0.4"
 +
  [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
  image = { version = "0.25", default-features = false, features = ["png"] }
- 
+
 diff --git a/features/composer-input/src/attachments/mod.rs b/features/composer-input/src/attachments/mod.rs
 index 64c369d..ecbbfd0 100644
 --- a/features/composer-input/src/attachments/mod.rs
@@ -2135,7 +2512,7 @@ index 64c369d..ecbbfd0 100644
 +    #[cfg(target_arch = "wasm32")]
 +    pub(crate) picked_rx: Receiver<transfer::PickedFile>,
  }
- 
+
  impl Default for UploadRunner {
      fn default() -> Self {
          let (uploads_tx, uploads_rx) = channel();
@@ -2155,7 +2532,7 @@ index 64c369d..ecbbfd0 100644
  }
 @@ -399,6 +410,30 @@ pub fn handle_picked_attachment(host: &mut dyn AttachmentsHost, result: Result<O
  }
- 
+
  /// ⌘U and the + menu's first item: the system's multi-select file picker, then the chosen files.
 +#[cfg(target_arch = "wasm32")]
 +pub fn pick_attachment<H: AttachmentsHost + 'static>(host: &mut H, tx: &mut Tx) {
@@ -2191,7 +2568,7 @@ index 4fab5dc..e0f3184 100644
 @@ -124,6 +124,65 @@ pub fn upload_clipboard(host: &mut dyn AttachmentsHost, name: String, mime: &str
      upload(host, server, name, mime.to_owned(), bytes.len() as u64, UploadSource::Clipboard(bytes));
  }
- 
+
 +/// A browser-picked file whose bytes finished (or failed) reading on web.
 +#[cfg(target_arch = "wasm32")]
 +pub(crate) struct PickedFile {
@@ -2326,13 +2703,13 @@ index c6df75b..5ea5560 100644
 +        && (in_models || (open.dialog.provider.is_none() && open.dialog.group.is_none()));
      open.menu = None;
  }
- 
+
 diff --git a/features/connect/src/view.rs b/features/connect/src/view.rs
 index 059c8f6..dc9e467 100644
 --- a/features/connect/src/view.rs
 +++ b/features/connect/src/view.rs
 @@ -353,7 +353,7 @@ fn build_header_row(lead: El, remote: Option<El>, close: El) -> El {
- 
+
  fn build_picker_header(p: &Pal, close: El) -> El {
      let copy = col().grow(1.0).shrink().gap(2.0)
 -        .child(text(opencode_i18n::t!("dialog.provider.title")).font(TITLE).color(p.text))
@@ -2340,3 +2717,43 @@ index 059c8f6..dc9e467 100644
          .child(text(opencode_i18n::t!("dialog.provider.description")).font(DESCRIPTION).color(p.muted));
      build_header_row(copy, None, close)
  }
+diff --git a/features/settings/src/pages/servers.rs b/features/settings/src/pages/servers.rs
+index 1d90fd9..3badfb5 100644
+--- a/features/settings/src/pages/servers.rs
++++ b/features/settings/src/pages/servers.rs
+@@ -300,12 +300,16 @@ fn build_server_menu(s: &dyn SettingsHost, server_key: &ServerKey, http_url: Opt
+             menu = menu.item(Item::new("disable-local", t!("rune.server.menu.disableLocal")));
+         }
+     }
+-    if http_url.is_some() {
++    if http_url.is_some() && !is_own {
+         menu = menu.separator().item(Item::new("remove", format!("{}…", t!("dialog.server.menu.remove"))));
+     }
+-    let sign_out = match http_url {
+-        Some(url) => s.is_page_server(url),
+-        None => s.can_page_sign_out(),
++    let sign_out = if is_own {
++        s.can_page_sign_out()
++    } else {
++        match http_url {
++            Some(url) => s.is_page_server(url),
++            None => s.can_page_sign_out(),
++        }
+     };
+     let menu = if sign_out { menu.separator().item(Item::new("sign-out", t!("rune.web.signOut"))) } else { menu };
+     (menu, opts)
+@@ -405,7 +409,13 @@ fn own_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, server: &Serve
+     let disabled = s.local_server_disabled();
+     let forced = s.local_server_forced_disabled();
+     let open = s.popup().open_at("settings-server-menu");
+-    let dots = server_dots::<H>(p, "settings-server-menu".to_owned(), server.key.clone(), None, shell_key, open);
++    // The mobile client's primary server can be a remote HTTPS server: let it be renamed from
++    // its row menu like a saved address (its edit dialog keeps only the name).
++    let edit_url = match &server.connection {
++        Some(conn @ ServerConn::Sidecar { http, .. }) if !conn.is_local_builtin() && !http.url.is_empty() => Some(http.url.clone()),
++        _ => None,
++    };
++    let dots = server_dots::<H>(p, "settings-server-menu".to_owned(), server.key.clone(), edit_url, shell_key, open);
+     let badge = if disabled {
+         Some(("settings-server-disabled-badge", t!("rune.settings.servers.disabled")))
+     } else if hidden {
