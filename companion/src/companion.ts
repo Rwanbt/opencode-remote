@@ -21,6 +21,8 @@ import {
 import { packageScripts as defaultPackageScripts } from "../../bridge/usb-check";
 import { readAppVersion, resolveAppVersionPath } from "./app-version";
 import { readAllowlist, resolveAllowlistPath, type Allowlist } from "./allowlist";
+import { createLocalVoiceService, resolveLocalVoiceRoot } from "./voice";
+import { LocalVoiceRpc, type VoicePortableDefinition } from "./voice-rpc";
 import {
   bundleShapeProblem,
   CompanionRpc,
@@ -45,6 +47,7 @@ export interface CompanionDeps {
   readonly packageScripts: (id: string) => unknown;
   readonly allowlistPath?: string | null;
   readonly appVersionPath?: string | null;
+  readonly voiceRoot?: string | null;
   readonly env?: Record<string, string | undefined>;
   readonly homeDir?: string;
 }
@@ -68,8 +71,8 @@ export interface RpcRegistration {
 export interface PluginContext {
   readonly rpc: {
     register(
-      definition: PortableDefinition,
-      handlers: ReturnType<typeof createHandlers>,
+      definition: PortableDefinition | VoicePortableDefinition,
+      handlers: Record<string, (...args: any[]) => unknown>,
     ): Promise<RpcRegistration>;
   };
 }
@@ -98,6 +101,7 @@ export function resolveDeps(overrides: Partial<CompanionDeps> = {}): CompanionDe
     packageScripts: overrides.packageScripts ?? defaultPackageScripts,
     ...(overrides.allowlistPath !== undefined ? { allowlistPath: overrides.allowlistPath } : {}),
     ...(overrides.appVersionPath !== undefined ? { appVersionPath: overrides.appVersionPath } : {}),
+    ...(overrides.voiceRoot !== undefined ? { voiceRoot: overrides.voiceRoot } : {}),
     ...(overrides.env !== undefined ? { env: overrides.env } : {}),
     ...(overrides.homeDir !== undefined ? { homeDir: overrides.homeDir } : {}),
   };
@@ -259,7 +263,32 @@ export function createCompanionPlugin(overrides: Partial<CompanionDeps> = {}): C
     id: COMPANION_PLUGIN_ID,
     async setup(context) {
       const registration = await context.rpc.register(CompanionRpc, createHandlers(deps));
-      return () => registration.dispose();
+      const voice = createLocalVoiceService({
+        root: deps.voiceRoot,
+        env: deps.env,
+        homeDir: deps.homeDir,
+      });
+      if (resolveLocalVoiceRoot({
+        root: deps.voiceRoot,
+        env: deps.env,
+        homeDir: deps.homeDir,
+      }) === null) {
+        voice.dispose();
+        return () => registration.dispose();
+      }
+      let voiceRegistration: RpcRegistration;
+      try {
+        voiceRegistration = await context.rpc.register(LocalVoiceRpc, voice.handlers);
+      } catch (error) {
+        voice.dispose();
+        await registration.dispose();
+        throw error;
+      }
+      return async () => {
+        voice.dispose();
+        await voiceRegistration.dispose();
+        await registration.dispose();
+      };
     },
   };
 }

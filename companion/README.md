@@ -1,6 +1,7 @@
 # OpenCode Remote companion (PC side, OpenCode V2 server plugin)
 
-Exposes **three RPC methods** for the Rune Android shell:
+Exposes **three `rune.remote-ui` RPC methods** for the Rune Android shell, plus an optional
+`rune.local-voice` RPC when a local-voice checkout is configured on the PC (see below):
 
 | RPC id | method | input | output |
 | --- | --- | --- | --- |
@@ -122,9 +123,54 @@ and its existing authentication/authorization remains the access boundary.
 - The bridge's live trust check and the final re-discovery narrow the race window but cannot
   prove the plugin stays unchanged after the RPC returns; the host still enforces trust at use.
 
+## Local voice bridge (`rune.local-voice`, optional)
+
+When the owner configures an `opencode-local-voice` checkout, the companion also registers
+RPC id `rune.local-voice`. Audio is captured and played on the authenticated client device
+(the Rune Android WebView); only inference runs on the PC. The host never opens the PC
+microphone and never sends audio to any external service.
+
+| method | input | output |
+| --- | --- | --- |
+| `status` | `{}` | `{ available, stt, tts, languages, ttsLanguages }` (no paths) |
+| `sttStart` | `{ language: "fr" \| "en" \| "es" }` | `{ sessionId }` |
+| `sttChunk` | `{ sessionId, seq, pcmBase64 }` | `{ partial, unavailable }` |
+| `sttStop` | `{ sessionId }` | `{ text }` |
+| `sttCancel` | `{ sessionId }` | `{}` |
+| `transcribe` | `{ language, pcmBase64 }` | `{ text }` |
+| `tts` | `{ text, language, voice, speed, threads }` | `{ frames: [{ wav, seconds }], seconds }` |
+
+`sttStart` starts one `companion/voice_stt.py` helper per dictation session. PCM16 mono
+16 kHz chunks (one-second frames, at most 60 s total) feed the same native Cactus streaming engine
+as the desktop lab for provisional transcripts; `sttStop` runs the authoritative batch
+decoder on the complete phone recording. `tts` keeps one warm `lab/tts.py --worker` process
+and returns progressive WAV frames that the phone plays locally through its `Audio`
+service. TTS supports French and Spanish with the lab's fixed voice catalog; STT supports
+French, English and Spanish.
+
+Owner configuration (absolute path required; callers cannot pass paths, programs or
+arguments):
+
+1. `OPENCODE_REMOTE_LOCAL_VOICE_ROOT=/absolute/path/to/opencode-local-voice`.
+2. Or `$XDG_CONFIG_HOME/opencode-remote/local-voice.json` (default
+   `~/.config/opencode-remote/local-voice.json`) containing only `{ "root": "/absolute/path" }`.
+
+Fail-closed rules: missing/invalid/relative root leaves the RPC unregistered or reports
+`available: false`; missing model/native assets report `voice_unavailable`; input shapes,
+chunk counts, session count (2), audio bytes (1,920,000), text length (4,000), frame count
+(256) and output bytes (32 MiB) are bounded; child programs are fixed relative to the root
+and spawned without a shell; errors and outputs never contain host paths. All refusals are
+the `refused` RPC error with a fixed code from `invalid_input`, `invalid_session`,
+`too_large`, `voice_unavailable`, `voice_busy`, `inference_failed` or `timeout`.
+The plugin installation/privacy terms of the lab prototype still apply; this bridge is
+explicitly designed for the owner's paired client over the existing authenticated OpenCode
+RPC transport.
+
 ## Source and tests
 
 - `src/rpc.ts`: Standard Schema v1 definition, validators and relative-path checks.
+- `src/voice-rpc.ts`, `src/voice.ts`, `voice_stt.py`: optional local-voice RPC,
+  bounded host bridge and streaming helper.
 - `src/allowlist.ts`: owner allowlist parsing and descriptor-based reading.
 - `src/companion.ts`: `list`/`bundle` decision logic, RPC handlers and plugin factory.
 - `src/index.ts`: default plugin export.

@@ -297,6 +297,9 @@ public final class RuneDevActivity extends Activity {
         settings.setDisplayZoomControls(false);
         settings.setSaveFormData(false);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+        // The packaged page is trusted and plays local-voice WAV frames after an explicit
+        // plugin action; allow WebAudio playback even after asynchronous inference latency.
+        settings.setMediaPlaybackRequiresUserGesture(false);
 
         TaskWatch.channels(this);
         web.addJavascriptInterface(new Notify(), "RuneNotify");
