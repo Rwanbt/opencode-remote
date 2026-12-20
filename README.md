@@ -2,7 +2,7 @@
 
 An independent Android client for OpenCode. Your computer runs the session. Your phone displays Rune Web and sends input over HTTPS. This project is not an official OpenCode release.
 
-**Status: 0.1.1 production release.** The APK installs as `opencode.rune.remote` beside older `ai.opencode.remote` and development clients. It has been tested on a Xiaomi Mi 10 Pro and a Xiaomi 14 Ultra. This release adds the Android local voice bridge for the external `opencode-local-voice` plugin (phone capture and playback, PC-side STT/TTS). Known limitations: further refresh/performance optimization is a waived post-release target (heavy Mi 10 Pro sessions), and speech-to-text/text-to-speech depends on the external `opencode-local-voice` plugin.
+**Status: 0.1.2 production release.** The APK installs as `opencode.rune.remote` beside older `ai.opencode.remote` and development clients. It has been tested on a Xiaomi Mi 10 Pro and a Xiaomi 14 Ultra. This release adds the Android local voice bridge for the external `opencode-local-voice` plugin (phone capture and playback, PC-side STT/TTS). Known limitations: further refresh/performance optimization is a waived post-release target (heavy Mi 10 Pro sessions), and speech-to-text/text-to-speech depends on the external `opencode-local-voice` plugin.
 See the [architecture and technical reference](docs/ARCHITECTURE.md) for components, internals, security model and build pipeline, the [production readiness plan](docs/PRODUCTION_PLAN.md) for the branch policy, device acceptance matrix, performance gates and release reviews, and the [release checklist and report template](docs/RELEASE_CHECKLIST.md) for release-candidate and production sign-off.
 
 ## Screenshots
@@ -19,7 +19,14 @@ Screenshots of the packaged Rune Web UI rendered in a phone-sized viewport, capt
 - [Embedded Android shell](embedded/README.md) — packaged origin, native bridge, credential vaults, APK build/signing/verification.
 - [PC companion](companion/README.md) — `rune.remote-ui` RPC contract, allowlist and bundle flow, update manifest.
 - [Plugin discovery bridge](bridge/README.md) — read-only Rune profile discovery and local packaging checks.
-- [Production readiness plan](docs/PRODUCTION_PLAN.md), [release checklist](docs/RELEASE_CHECKLIST.md) and release reports [v0.1.1](docs/RELEASES/v0.1.1.md) / [v0.1.0](docs/RELEASES/v0.1.0.md).
+- [Production readiness plan](docs/PRODUCTION_PLAN.md), [release checklist](docs/RELEASE_CHECKLIST.md) and release reports [v0.1.2](docs/RELEASES/v0.1.2.md) / [v0.1.1](docs/RELEASES/v0.1.1.md) / [v0.1.0](docs/RELEASES/v0.1.0.md).
+
+## Download v0.1.2
+
+- APK: [opencode-rune-remote-0.1.2.apk](https://github.com/Rwanbt/opencode-remote/releases/download/v0.1.2/opencode-rune-remote-0.1.2.apk)
+- SHA-256: `d7df7499852dfa1fa70b35f3608d0715edda9f941aef07afe1e9b6a1334c0576`
+- Package `opencode.rune.remote`, version 0.1.2 (versionCode 1003), Android 8.0+.
+- Signed production build; installs beside older `ai.opencode.remote` clients. Sign in again and review approved desktop plugins. Loads approved desktop extensions from saved HTTPS servers when the launch server is offline. See the [0.1.2 release report](docs/RELEASES/v0.1.2.md) for checks, waivers and known limitations.
 
 ## Download v0.1.1
 
