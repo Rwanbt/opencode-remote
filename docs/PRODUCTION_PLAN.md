@@ -1,6 +1,6 @@
 # Production readiness plan — Android Remote
 
-Status: **0.1.1 production release** (2026-12-20). See the [0.1.1 release report](RELEASES/v0.1.1.md) and the [0.1.0 release report](RELEASES/v0.1.0.md).
+Status: **0.1.2 production release** (2026-12-20). See the [0.1.2 release report](RELEASES/v0.1.2.md), the [0.1.1 release report](RELEASES/v0.1.1.md) and the [0.1.0 release report](RELEASES/v0.1.0.md).
 Baseline: 2026-12-15. This plan covers the Android client in this repository, its PC companion and separately versioned UI plugins.
 
 Owner release decisions (2026-12-15):
