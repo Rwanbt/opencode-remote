@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { approve, collect } from "./remote-ui.js";
+import { approve, collect, collectSavedExtensions } from "./remote-ui.js";
 
 const original = globalThis.fetch;
 const originalDocument = (globalThis as any).document;
@@ -73,6 +73,43 @@ const read = async (res: Response) => ({body: new Uint8Array(await res.arrayBuff
 const server = "https://example.invalid/prefix";
 const auth = "Basic synthetic";
 const yes = () => true;
+
+test("offline startup loads extensions from saved HTTPS servers with per-server consent", async () => {
+  const offline = "https://offline.invalid";
+  const ready = "https://voice.invalid";
+  const unavailable = "https://unavailable.invalid";
+  const storage = fakeStorage();
+  (globalThis as any).localStorage = storage;
+  const saved = JSON.stringify({list: [
+    {http: {url: offline, password: "startup"}},
+    {http: {url: unavailable, password: "other"}},
+    {http: {url: "http://insecure.invalid", password: "skip"}},
+    {http: {url: `${ready}/`, password: "saved"}},
+    {http: {url: ready, password: "duplicate"}},
+  ]});
+  storage.setItem("opencode.global.dat:server", saved);
+  const calls: string[] = [];
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    calls.push(url);
+    const origin = new URL(url).origin;
+    expect(init.redirect).toBe("error");
+    if (origin === unavailable) return new Response(null, {status: 401});
+    expect(origin).toBe(ready);
+    expect(new Headers(init.headers).get("Authorization")).toBe(`Basic ${btoa("opencode:saved")}`);
+    const id = "local-voice-lab";
+    return Response.json({output: url.endsWith("/list") ? {plugins: [item(id)]} : bundle(id)});
+  }) as unknown as typeof fetch;
+  const approvals: string[][] = [];
+  const result = await collectSavedExtensions(offline, read, (origin, id) => {
+    approvals.push([origin, id]);
+    return true;
+  }, yes);
+  expect(result.plugins.map(plugin => plugin.id)).toEqual(["local-voice-lab"]);
+  expect(approvals).toEqual([[ready, "local-voice-lab"]]);
+  expect(calls).toHaveLength(3);
+  expect(storage.getItem("opencode.global.dat:server")).toBe(saved);
+});
+
 function mock(items: string[], payload = bundle) {
   const calls: string[] = [];
   globalThis.fetch = (async (url: string, init: RequestInit) => {

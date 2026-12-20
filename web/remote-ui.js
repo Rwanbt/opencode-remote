@@ -29,17 +29,15 @@ async function verify(bundle, id, hash) {
   return true;
 }
 
-export async function collect(server, authorization, readBody, consent, current) {
-  const plugins = [];
-  const accepted = Object.create(null);
+async function fetchBundles(server, authorization, readBody, current) {
+  const pending = new Map();
   const target = new URL(server);
   const usb = target.protocol === "http:" && target.hostname === "127.0.0.1" && target.port === "18792";
   if ((!usb && target.protocol !== "https:") || target.username || target.password || target.search ||
-      target.hash || !authorization || !current()) return {plugins, accepted};
+      target.hash || !authorization || !current()) return pending;
   const signal = AbortSignal.timeout(8000);
   const budget = {remaining: limit};
   const call = (method, input) => rpc(server, authorization, readBody, signal, method, input, budget);
-  const pending = new Map();
   const list = await call("list", {});
   if (!Array.isArray(list?.plugins)) throw new Error("Invalid inventory");
   for (const item of list.plugins.slice(0, 16)) {
@@ -58,15 +56,58 @@ export async function collect(server, authorization, readBody, consent, current)
       console.warn("Rune Remote: extension ignorée", id);
     }
   }
-  // User interaction must not use up the network deadline for later plugins.
-  for (const [id, {bundle, digest}] of pending) {
-    if (!current()) break;
-    const details = describeManifest(id, bundle);
-    if (!await consent(server, id, digest, current, details) || !current()) continue;
-    accepted[id] = bundle.sourceHash;
-    plugins.push(bundle);
+  return pending;
+}
+
+async function acceptBundles(catalogues, consent, current) {
+  const plugins = [];
+  const accepted = Object.create(null);
+  // Keep the consent dialogs sequential, including when catalogues are fetched concurrently.
+  for (const {server, pending} of catalogues) {
+    for (const [id, {bundle, digest}] of pending) {
+      if (!current() || plugins.length === 16) return {plugins, accepted};
+      if (accepted[id]) continue;
+      const details = describeManifest(id, bundle);
+      if (!await consent(server, id, digest, current, details) || !current()) continue;
+      accepted[id] = bundle.sourceHash;
+      plugins.push(bundle);
+    }
   }
   return {plugins, accepted};
+}
+
+export async function collect(server, authorization, readBody, consent, current) {
+  const pending = await fetchBundles(server, authorization, readBody, current);
+  return acceptBundles([{server, pending}], consent, current);
+}
+
+function savedExtensionSources(startupServer) {
+  const sources = new Map();
+  const saved = JSON.parse(localStorage.getItem("opencode.global.dat:server") ?? "{}");
+  if (!Array.isArray(saved?.list)) return sources;
+  for (const entry of saved.list) {
+    const http = entry?.http ?? entry;
+    if (typeof http?.url !== "string" || typeof http.password !== "string" || !http.password) continue;
+    let url;
+    try { url = new URL(http.url); } catch { continue; }
+    if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) continue;
+    const server = url.href.replace(/\/+$/, "");
+    if (server === startupServer || sources.has(server)) continue;
+    const username = typeof http.username === "string" && http.username.trim() || "opencode";
+    const bytes = new TextEncoder().encode(`${username}:${http.password}`);
+    sources.set(server, `Basic ${btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(""))}`);
+    if (sources.size === 4) break;
+  }
+  return sources;
+}
+
+export async function collectSavedExtensions(startupServer, readBody, consent, current) {
+  const matching = await Promise.allSettled(Array.from(savedExtensionSources(startupServer),
+    async ([server, authorization]) => ({
+      server, pending: await fetchBundles(server, authorization, readBody, current),
+    })));
+  return acceptBundles(matching.flatMap(result => result.status === "fulfilled" ? [result.value] : []),
+    consent, current);
 }
 
 const textValue = value => typeof value === "string" && value.trim() ? value : null;
@@ -235,5 +276,20 @@ export async function prepare(server, authorization, readBody, current) {
       plugins.map(p => `${p.id}:${p.sourceHash}`).sort().join(","));
   } catch {
     console.warn("Rune Remote: catalogue indisponible, démarrage sans extensions distantes");
+  }
+}
+
+// An offline launch server does not prevent Rune from opening sessions on saved servers.
+// Load extensions from those authenticated connections without changing the launch server.
+export async function prepareSavedExtensions(server, readBody, current) {
+  globalThis.__runeRemotePlugins = "[]";
+  globalThis.__runeRemoteAccepted = "{}";
+  try {
+    const {plugins, accepted} = await collectSavedExtensions(server, readBody, approve, current);
+    if (!current()) return;
+    globalThis.__runeRemotePlugins = JSON.stringify(plugins);
+    globalThis.__runeRemoteAccepted = JSON.stringify(accepted);
+  } catch {
+    console.warn("Rune Remote: catalogue des serveurs enregistrés indisponible");
   }
 }
