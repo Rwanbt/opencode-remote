@@ -2,3 +2,5 @@
 export { default } from "./companion";
 export * from "./companion";
 export * from "./rpc";
+export * from "./voice";
+export * from "./voice-rpc";

@@ -245,6 +245,22 @@ bound to a SHA-256 over the exact bundle JSON and stored in localStorage key
 consent dialog uses `textContent` only and explicitly states that accepted extensions run precompiled
 with Rune plugin-host service privileges.
 
+### 3.4.1 Local-voice bridge on mobile
+
+`web/rune-mobile.patch` extends the wasm `Audio` capture handle with a `Chunk()` method that
+returns new PCM16 samples from the browser microphone while `StopAsync` still returns the whole
+recording. Audio playback resumes its WebAudio context during the plugin call so Android
+WebView autoplay rules do not leave it suspended.
+
+The optional `rune.local-voice` companion RPC (registered when the owner sets
+`OPENCODE_REMOTE_LOCAL_VOICE_ROOT` or `~/.config/opencode-remote/local-voice.json`) runs STT/TTS
+inference on the PC: `companion/voice_stt.py` streams phone PCM through the same native Cactus
+engine as the desktop lab, and one warm `lab/tts.py --worker` process returns progressive WAV
+frames. The plugin `opencode-local-voice` selects this path when `Process` is absent, keeps the
+phone microphone and speaker as the only audio endpoints, falls back to `transcribe` when an
+older runtime has no `Chunk()`, and fails closed when the host bridge is unavailable. See
+`companion/README.md` for the wire contract and bounds.
+
 ### 3.5 QR pairing
 
 `web/qr.js` and `web/qr-entry.js` provide a local pairing QR scanner for the mobile web shell.
