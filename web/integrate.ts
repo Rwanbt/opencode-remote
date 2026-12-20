@@ -14,9 +14,13 @@ replaceOnce(marker, `    if (!isPlayground && startAction === 'startVerifiedApp'
         && bootPhase.server === serverKey(server) && bootPhase.authHeader === authOf(startPassword);
       await prepare(serverKey(server), authOf(startPassword), readBoundedBody, current);
       if (seq !== bootSeq || bootPhase.kind !== 'readyVerified') { abortPendingBoot(); return; }
+    } else if (!isPlayground && startAction === 'startUnverifiedApp') {
+      const current = () => seq === bootSeq && bootPhase.kind === 'readyUnverified';
+      await prepareSavedExtensions(serverKey(server), readBoundedBody, current);
+      if (!current()) { abortPendingBoot(); return; }
     }
 ${marker}`);
-const imports = `import {prepare} from './remote-ui.js';
+const imports = `import {prepare, prepareSavedExtensions} from './remote-ui.js';
 import {readBoundedBody} from './boot-pairing.js';
 `;
 await Bun.write(join(out, "remote-ui.js"), Bun.file(join(import.meta.dir, "remote-ui.js")));
