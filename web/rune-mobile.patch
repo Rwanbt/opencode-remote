@@ -481,6 +481,52 @@ index 0000000..30a3543
 +fn short(hash: &str) -> &str {
 +    hash.get(..12).unwrap_or(hash)
 +}
+diff --git a/apps/desktop/src/plugin_host/services/audio.rs b/apps/desktop/src/plugin_host/services/audio.rs
+index 2190806..96c8b5c 100644
+--- a/apps/desktop/src/plugin_host/services/audio.rs
++++ b/apps/desktop/src/plugin_host/services/audio.rs
+@@ -18,7 +18,7 @@ use crate::plugin_host::cx;
+ use crate::plugin_host::vm::Vmx;
+
+ const START_CAPTURE_JS: &str = r#"
+-return (function(rawStart, rawStop, takeBuf, cancelFn, recordingFn, makeLevelFn) {
++return (function(rawStart, rawStop, takeBuf, cancelFn, recordingFn, makeLevelFn, chunkFn) {
+   return function(opts) {
+     return rawStart(opts).then(function(id) {
+       if (typeof id !== "number") return null;
+@@ -26,6 +26,7 @@ return (function(rawStart, rawStop, takeBuf, cancelFn, recordingFn, makeLevelFn)
+         StopAsync() { return rawStop(id).then(function(tok) { return takeBuf(tok); }); },
+         Cancel() { cancelFn(id); },
+         Recording() { return recordingFn(id); },
++        Chunk() { return chunkFn(id); },
+       };
+       // Lazy `Level` signal so captures that never connect a VU meter allocate no signal
+       // and avoid firing handlers at 20 Hz.
+@@ -169,13 +170,23 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
+             .map_err(|e| e.to_val(ctx))
+     });
+
++    let v_chunk = vmx.clone();
++    let chunk_fn = ctx.new_local_fn("capture_chunk", move |ctx, args| {
++        let capture_id = arg_u64(args, 0).map_err(|e| e.to_val(ctx))?;
++        let bytes = with_app("AudioCaptureHandle.Chunk", |app| {
++            Ok(app.plugins.shared.audio.borrow_mut().take_capture_chunk(&v_chunk.half.id, capture_id).unwrap_or_default())
++        })
++        .map_err(|e| e.to_val(ctx))?;
++        Ok(make_bytes(ctx, &bytes))
++    });
++
+     let v_sig = vmx.clone();
+     let make_level_fn = ctx.new_local_fn("make_level_signal", move |ctx, args| {
+         let capture_id = arg_u64(args, 0).map_err(|e| e.to_val(ctx))?;
+         make_signal(ctx, &v_sig, &format!("Audio.Capture.{capture_id}.Level")).map_err(|e| e.to_val(ctx))
+     });
+
+-    let fns = [raw_start, raw_stop, take_buf, cancel_fn, recording_fn, make_level_fn];
++    let fns = [raw_start, raw_stop, take_buf, cancel_fn, recording_fn, make_level_fn, chunk_fn];
+     let start_fn = opencode_plugin_runtime::chunk::eval_call(ctx, "=Audio.StartCaptureAsync", START_CAPTURE_JS, &fns)?;
+     ctx.obj_set(obj, binding::KEY_START_CAPTURE_ASYNC, start_fn);
+     Ok(())
 diff --git a/apps/desktop/src/session/events/incoming.rs b/apps/desktop/src/session/events/incoming.rs
 index 57db11a..51d3c7c 100644
 --- a/apps/desktop/src/session/events/incoming.rs
@@ -1012,7 +1058,7 @@ index 777f4af..d60a15a 100644
      }
  }
 diff --git a/crates/opencode-plugin-runtime/src/audio/microphone.rs b/crates/opencode-plugin-runtime/src/audio/microphone.rs
-index 6976c87..a77263e 100644
+index 6976c87..4e1fb4e 100644
 --- a/crates/opencode-plugin-runtime/src/audio/microphone.rs
 +++ b/crates/opencode-plugin-runtime/src/audio/microphone.rs
 @@ -3,7 +3,9 @@
@@ -1065,9 +1111,24 @@ index 6976c87..a77263e 100644
          }
          #[cfg(not(target_arch = "wasm32"))]
          {
-@@ -129,14 +128,15 @@ impl Audio {
+@@ -128,15 +127,30 @@ impl Audio {
+         }
      }
 
++    /// Returns newly captured raw PCM16 little-endian bytes for an active capture this plugin
++    /// owns (browser backend only; the native backend has no streaming capture API).
++    pub fn take_capture_chunk(&mut self, plugin: &str, capture_id: u64) -> Option<Vec<u8>> {
++        #[cfg(target_arch = "wasm32")]
++        {
++            self.web.take_capture_chunk(plugin, capture_id)
++        }
++        #[cfg(not(target_arch = "wasm32"))]
++        {
++            let _ = (plugin, capture_id);
++            None
++        }
++    }
++
      pub fn cancel_capture(&mut self, plugin: &str, capture_id: u64) {
 +        #[cfg(target_arch = "wasm32")]
 +        self.web.cancel_capture(plugin, capture_id);
@@ -1083,7 +1144,7 @@ index 6976c87..a77263e 100644
          }
          #[cfg(not(target_arch = "wasm32"))]
          {
-@@ -152,7 +152,7 @@ impl Audio {
+@@ -152,7 +166,7 @@ impl Audio {
      pub fn take_level_updates(&mut self) -> Vec<CaptureLevel> {
          #[cfg(target_arch = "wasm32")]
          {
@@ -1218,10 +1279,10 @@ index 97c67a6..94cfb9f 100644
      let base = parts.next()?.trim().to_ascii_lowercase();
 diff --git a/crates/opencode-plugin-runtime/src/audio/web.rs b/crates/opencode-plugin-runtime/src/audio/web.rs
 new file mode 100644
-index 0000000..e1f18cb
+index 0000000..db16ad4
 --- /dev/null
 +++ b/crates/opencode-plugin-runtime/src/audio/web.rs
-@@ -0,0 +1,657 @@
+@@ -0,0 +1,685 @@
 +//! wasm32 browser backend for the plugin `Audio` service: Web Speech (`speechSynthesis`) TTS,
 +//! Web Audio clip playback (`decodeAudioData` + `AudioBufferSourceNode`), and microphone capture
 +//! (`getUserMedia` + `ScriptProcessorNode`) feeding the same [`CaptureSink`] / encoder as native.
@@ -1314,6 +1375,7 @@ index 0000000..e1f18cb
 +    opts: CaptureConfig,
 +    phase: CapPhase,
 +    samples: Arc<Mutex<Vec<i16>>>,
++    sent_samples: usize,
 +    level_bits: Arc<AtomicU32>,
 +    level_dirty: Arc<AtomicBool>,
 +    ended: Arc<AtomicBool>,
@@ -1530,6 +1592,9 @@ index 0000000..e1f18cb
 +                return;
 +            }
 +        };
++        // Create/resume during the plugin call so Android WebView's autoplay policy sees the
++        // user's gesture; a suspended context would silently play nothing.
++        let _ = ctx.resume();
 +        let id = self.next_id();
 +        self.0.borrow_mut().clip = Some(Clip {
 +            id,
@@ -1547,6 +1612,7 @@ index 0000000..e1f18cb
 +                let bytes = load.await?;
 +                let arr = Uint8Array::from(bytes.as_slice()).buffer();
 +                let buf: AudioBuffer = JsFuture::from(ctx.decode_audio_data(&arr)?).await?.dyn_into()?;
++                let _ = ctx.resume();
 +                let mut g = inner.borrow_mut();
 +                let Some(clip) = g.clip.as_mut().filter(|c| c.id == id) else { return Ok(()) };
 +                let src = ctx.create_buffer_source()?;
@@ -1659,6 +1725,7 @@ index 0000000..e1f18cb
 +            opts: opts.clone(),
 +            phase: CapPhase::Starting(Some(done)),
 +            samples: Arc::default(),
++            sent_samples: 0,
 +            level_bits: Arc::default(),
 +            level_dirty: Arc::default(),
 +            ended: Arc::default(),
@@ -1688,6 +1755,7 @@ index 0000000..e1f18cb
 +                        return Err(e);
 +                    }
 +                };
++                let _ = ctx.resume();
 +                let in_ch = u32::from(opts.channels);
 +                let src = ctx.create_media_stream_source(&stream)?;
 +                let node = ctx.create_script_processor_with_buffer_size_and_number_of_input_channels_and_number_of_output_channels(4096, in_ch, 1)?;
@@ -1789,6 +1857,27 @@ index 0000000..e1f18cb
 +
 +    pub(super) fn take_capture_buffer(&self, plugin: &str, token: u64) -> Option<Vec<u8>> {
 +        self.0.borrow_mut().buffers.take(plugin, token)
++    }
++
++    /// Returns PCM16 little-endian bytes captured since the previous call for an active
++    /// capture this plugin owns. Lets a remote plugin stream microphone chunks to its host
++    /// while keeping the complete recording for StopAsync.
++    pub(super) fn take_capture_chunk(&self, plugin: &str, capture_id: u64) -> Option<Vec<u8>> {
++        let mut g = self.0.borrow_mut();
++        let cap = g.capture.as_mut().filter(|c| c.plugin == plugin && c.id == capture_id)?;
++        let new: Vec<i16> = {
++            let samples = cap.samples.lock().unwrap_or_else(|e| e.into_inner());
++            if cap.sent_samples >= samples.len() {
++                return Some(Vec::new());
++            }
++            samples[cap.sent_samples..].to_vec()
++        };
++        cap.sent_samples += new.len();
++        let mut out = Vec::with_capacity(new.len().saturating_mul(2));
++        for sample in new {
++            out.extend_from_slice(&sample.to_le_bytes());
++        }
++        Some(out)
 +    }
 +
 +    pub(super) fn cancel_capture(&self, plugin: &str, capture_id: u64) {
