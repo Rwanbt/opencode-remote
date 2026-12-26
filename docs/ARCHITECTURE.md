@@ -238,6 +238,9 @@ After verified boot (the build ensures the origin is authenticated and the page 
 4. **Change polling** — every 60 s while visible, re-reads `list` and shows an “Extensions du PC
    modifiées” reload banner when the allowlisted `id:sourceHash` set differs from the loaded set.
 
+Step 3 also reads the other saved HTTPS servers, and adds the plugins the launch server does not have.
+The banner of step 4 watches the launch server only.
+
 The server URL must be HTTPS (or the loopback USB test address) with no credentials, query or
 fragment; the RPC budget is 8 MiB total, at most 16 plugins and an 8 s network timeout. Consent is
 bound to a SHA-256 over the exact bundle JSON and stored in localStorage key
