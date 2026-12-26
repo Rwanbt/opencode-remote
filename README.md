@@ -26,7 +26,7 @@ Screenshots of the packaged Rune Web UI rendered in a phone-sized viewport, capt
 - APK: [opencode-rune-remote-0.1.2.apk](https://github.com/Rwanbt/opencode-remote/releases/download/v0.1.2/opencode-rune-remote-0.1.2.apk)
 - SHA-256: `d7df7499852dfa1fa70b35f3608d0715edda9f941aef07afe1e9b6a1334c0576`
 - Package `opencode.rune.remote`, version 0.1.2 (versionCode 1003), Android 8.0+.
-- Signed production build; installs beside older `ai.opencode.remote` clients. Sign in again and review approved desktop plugins. Loads approved desktop extensions from saved HTTPS servers when the launch server is offline. See the [0.1.2 release report](docs/RELEASES/v0.1.2.md) for checks, waivers and known limitations.
+- Signed production build; installs beside older `ai.opencode.remote` clients. Sign in again and review approved desktop plugins. Loads approved desktop extensions from saved HTTPS servers when the launch server is offline; since the next release, also those the launch server does not have. See the [0.1.2 release report](docs/RELEASES/v0.1.2.md) for checks, waivers and known limitations.
 
 ## Download v0.1.1
 
