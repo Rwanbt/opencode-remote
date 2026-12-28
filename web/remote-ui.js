@@ -1,6 +1,6 @@
 const hex = /^[a-f0-9]{64}$/;
 const validId = /^[a-z][a-z0-9-]{0,63}$/;
-const limit = 8 * 1024 * 1024;
+const limit = 32 * 1024 * 1024;
 const sha = async bytes => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
   b => b.toString(16).padStart(2, "0")).join("");
 
