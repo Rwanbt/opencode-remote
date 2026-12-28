@@ -27,4 +27,6 @@ await Bun.write(join(out, "remote-ui.js"), Bun.file(join(import.meta.dir, "remot
 // Top-level await: the renderer is settled before any of boot.js runs.
 const renderer = "import {chooseRenderer} from './renderer.js';\nawait chooseRenderer();\n";
 await Bun.write(join(out, "renderer.js"), Bun.file(join(import.meta.dir, "renderer.js")));
-await Bun.write(file, imports + renderer + source);
+await Bun.write(join(out, "single-window.js"), Bun.file(join(import.meta.dir, "single-window.js")));
+const singleWindow = "import './single-window.js';\n";
+await Bun.write(file, imports + singleWindow + renderer + source);
