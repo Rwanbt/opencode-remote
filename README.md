@@ -24,7 +24,7 @@ Screenshots of the packaged Rune Web UI rendered in a phone-sized viewport, capt
 ## Download v0.1.3
 
 - APK: [opencode-rune-remote-0.1.3.apk](https://github.com/Rwanbt/opencode-remote/releases/download/v0.1.3/opencode-rune-remote-0.1.3.apk)
-- SHA-256: `c061ed284686fe1a51c03151e5f8c3143e674c03fe1a393ee187463100446b17`
+- SHA-256: `e53c814326049fce706918e8f0e3392b168e9d5bae670c8cdcd37ee05551c69a`
 - Package `opencode.rune.remote`, version 0.1.3 (versionCode 1004), Android 8.0+.
 - Fixes a "session cannot be found" tab coming back at every launch, and loads extensions from saved servers when the launch server lacks them. See the [0.1.3 release report](docs/RELEASES/v0.1.3.md).
 
