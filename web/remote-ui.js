@@ -18,7 +18,14 @@ async function rpc(server, authorization, readBody, signal, method, input, budge
   return JSON.parse(new TextDecoder().decode(result.body)).output;
 }
 
-const inventoryKey = items => items.filter(i => i?.allowlisted !== false).map(i => `${i.id}:${i.sourceHash}`).sort().join(",");
+export const inventoryKey = items => items.filter(i => i?.allowlisted !== false).map(i => `${i.id}:${i.sourceHash}`).sort().join(",");
+
+// A PC that did not answer at boot has no baseline yet: its first answer is the baseline, not a change.
+export function extensionChange(known, items) {
+  const current = inventoryKey(items);
+  if (known == null) return {baseline: current, changed: false};
+  return {baseline: known, changed: current !== known};
+}
 
 async function verify(bundle, id, hash) {
   if (bundle?.version !== 1 || bundle.id !== id || bundle.sourceHash !== hash ||
@@ -128,7 +135,7 @@ export async function collectAll(server, authorization, readBody, consent, curre
   const own = launch.status === "fulfilled" ? launch.value : new Map();
   const result = await acceptBundles(
     [{server, pending: own}, ...(saved.status === "fulfilled" ? saved.value : [])], consent, current);
-  return {...result, inventory: own.inventory ?? ""};
+  return {...result, inventory: own.inventory};
 }
 
 const textValue = value => typeof value === "string" && value.trim() ? value : null;
@@ -236,13 +243,17 @@ function watchTasks(server, authorization, current) {
 // `known` is what the PC listed at boot, not what was loaded: a declined or failed one is no change.
 function watchExtensions(server, authorization, readBody, current, known) {
   let shown = false;
+  let baseline = known;
   const tick = async () => {
     if (!current() || shown) return;
     if (!document.hidden) {
       try {
         const budget = {remaining: 1 << 20};
         const list = await rpc(server, authorization, readBody, AbortSignal.timeout(8000), "list", {}, budget);
-        if (Array.isArray(list?.plugins) && inventoryKey(list.plugins) !== known && current()) {
+        if (!Array.isArray(list?.plugins)) throw new Error("Invalid inventory");
+        const change = extensionChange(baseline, list.plugins);
+        baseline = change.baseline;
+        if (change.changed && current()) {
           shown = true;
           const bar = document.createElement("div");
           bar.id = "extensions-update";
