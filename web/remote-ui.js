@@ -1,6 +1,6 @@
 const hex = /^[a-f0-9]{64}$/;
 const validId = /^[a-z][a-z0-9-]{0,63}$/;
-const limit = 8 * 1024 * 1024;
+const limit = 32 * 1024 * 1024;
 const sha = async bytes => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
   b => b.toString(16).padStart(2, "0")).join("");
 
@@ -17,6 +17,8 @@ async function rpc(server, authorization, readBody, signal, method, input, budge
   budget.remaining -= result.body.length;
   return JSON.parse(new TextDecoder().decode(result.body)).output;
 }
+
+const inventoryKey = items => items.filter(i => i?.allowlisted !== false).map(i => `${i.id}:${i.sourceHash}`).sort().join(",");
 
 async function verify(bundle, id, hash) {
   if (bundle?.version !== 1 || bundle.id !== id || bundle.sourceHash !== hash ||
@@ -35,11 +37,13 @@ async function fetchBundles(server, authorization, readBody, current) {
   const usb = target.protocol === "http:" && target.hostname === "127.0.0.1" && target.port === "18792";
   if ((!usb && target.protocol !== "https:") || target.username || target.password || target.search ||
       target.hash || !authorization || !current()) return pending;
-  const signal = AbortSignal.timeout(8000);
   const budget = {remaining: limit};
-  const call = (method, input) => rpc(server, authorization, readBody, signal, method, input, budget);
-  const list = await call("list", {});
+  const call = (signal, method, input) => rpc(server, authorization, readBody, signal, method, input, budget);
+  const list = await call(AbortSignal.timeout(8000), "list", {});
   if (!Array.isArray(list?.plugins)) throw new Error("Invalid inventory");
+  pending.inventory = inventoryKey(list.plugins);
+  // Bundles run to several megabytes, which a phone does not fetch in the time an inventory takes.
+  const signal = AbortSignal.timeout(30000);
   for (const item of list.plugins.slice(0, 16)) {
     if (!current() || signal.aborted) break;
     if (item?.allowlisted === false) continue;
@@ -47,13 +51,13 @@ async function fetchBundles(server, authorization, readBody, current) {
     if (typeof id !== "string" || !validId.test(id) || typeof sourceHash !== "string" ||
         !hex.test(sourceHash) || pending.has(id)) continue;
     try {
-      const bundle = await call("bundle", {id, sourceHash});
+      const bundle = await call(signal, "bundle", {id, sourceHash});
       if (!await verify(bundle, id, sourceHash) || !current()) continue;
       // Bind acceptance to actual compiled bytes as well as the server and source revision.
       const digest = await sha(new TextEncoder().encode(JSON.stringify(bundle)));
       pending.set(id, {bundle, digest});
-    } catch {
-      console.warn("Rune Remote: extension ignorée", id);
+    } catch (error) {
+      console.warn("Rune Remote: extension ignorée", id, String(error));
     }
   }
   return pending;
@@ -124,8 +128,7 @@ export async function collectAll(server, authorization, readBody, consent, curre
   const own = launch.status === "fulfilled" ? launch.value : new Map();
   const result = await acceptBundles(
     [{server, pending: own}, ...(saved.status === "fulfilled" ? saved.value : [])], consent, current);
-  const fromLaunch = result.plugins.filter(plugin => own.get(plugin.id)?.bundle === plugin);
-  return {...result, fromLaunch};
+  return {...result, inventory: own.inventory ?? ""};
 }
 
 const textValue = value => typeof value === "string" && value.trim() ? value : null;
@@ -230,8 +233,8 @@ function watchTasks(server, authorization, current) {
 }
 
 // New, updated or removed desktop extensions: offer a reload (Rune reads its bundles at boot).
-function watchExtensions(server, authorization, readBody, current, loaded) {
-  const key = items => items.filter(i => i?.allowlisted !== false).map(i => `${i.id}:${i.sourceHash}`).sort().join(",");
+// `known` is what the PC listed at boot, not what was loaded: a declined or failed one is no change.
+function watchExtensions(server, authorization, readBody, current, known) {
   let shown = false;
   const tick = async () => {
     if (!current() || shown) return;
@@ -239,7 +242,7 @@ function watchExtensions(server, authorization, readBody, current, loaded) {
       try {
         const budget = {remaining: 1 << 20};
         const list = await rpc(server, authorization, readBody, AbortSignal.timeout(8000), "list", {}, budget);
-        if (Array.isArray(list?.plugins) && key(list.plugins) !== loaded && current()) {
+        if (Array.isArray(list?.plugins) && inventoryKey(list.plugins) !== known && current()) {
           shown = true;
           const bar = document.createElement("div");
           bar.id = "extensions-update";
@@ -286,12 +289,11 @@ export async function prepare(server, authorization, readBody, current) {
   globalThis.__runeRemotePlugins = "[]";
   globalThis.__runeRemoteAccepted = "{}";
   try {
-    const {plugins, accepted, fromLaunch} = await collectAll(server, authorization, readBody, approve, current);
+    const {plugins, accepted, inventory} = await collectAll(server, authorization, readBody, approve, current);
     if (!current()) return;
     globalThis.__runeRemotePlugins = JSON.stringify(plugins);
     globalThis.__runeRemoteAccepted = JSON.stringify(accepted);
-    watchExtensions(server, authorization, readBody, current,
-      fromLaunch.map(p => `${p.id}:${p.sourceHash}`).sort().join(","));
+    watchExtensions(server, authorization, readBody, current, inventory);
   } catch {
     console.warn("Rune Remote: catalogue indisponible, démarrage sans extensions distantes");
   }

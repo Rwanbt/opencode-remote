@@ -138,8 +138,16 @@ test("saved servers add the extensions the launch server does not have", async (
   const asked: string[] = [];
   const found = await collectAll(server, auth, read, async (from: string, id: string) => (asked.push(`${from} ${id}`), true), yes);
   expect(found.plugins.map(plugin => plugin.id)).toEqual(["shared", "local-ai"]);
-  expect(found.fromLaunch.map(plugin => plugin.id)).toEqual(["shared"]);
+  expect(found.inventory).toBe(`shared:${hash}`);
   expect(asked).toEqual([`${server} shared`, `${other} local-ai`]);
+});
+
+test("an extension that fails to load is not reported as a change on the PC", async () => {
+  (globalThis as any).localStorage = fakeStorage();
+  mock(["alpha", "broken"], id => id === "broken" ? {} : bundle(id));
+  const found = await collectAll(server, auth, read, yes, yes);
+  expect(found.plugins.map(plugin => plugin.id)).toEqual(["alpha"]);
+  expect(found.inventory).toBe(`alpha:${hash},broken:${hash}`);
 });
 
 test("a second plugin appears on next boot; a disabled plugin disappears", async () => {
