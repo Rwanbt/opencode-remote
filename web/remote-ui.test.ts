@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { approve, collect, collectSavedExtensions } from "./remote-ui.js";
+import { approve, collect, collectAll, collectSavedExtensions } from "./remote-ui.js";
 
 const original = globalThis.fetch;
 const originalDocument = (globalThis as any).document;
@@ -124,6 +124,23 @@ function mock(items: string[], payload = bundle) {
   }) as unknown as typeof fetch;
   return calls;
 }
+
+test("saved servers add the extensions the launch server does not have", async () => {
+  const other = "https://models.invalid";
+  (globalThis as any).localStorage = fakeStorage();
+  localStorage.setItem("opencode.global.dat:server", JSON.stringify({list: [{url: other, password: "synthetic"}]}));
+  globalThis.fetch = (async (url: any, init: any) => {
+    const theirs = String(url).startsWith(other);
+    const ids = theirs ? ["shared", "local-ai"] : ["shared"];
+    const output = String(url).endsWith("/list") ? {plugins: ids.map(item)} : bundle(JSON.parse(init.body).input.id);
+    return new Response(JSON.stringify({output}));
+  }) as any;
+  const asked: string[] = [];
+  const found = await collectAll(server, auth, read, async (from: string, id: string) => (asked.push(`${from} ${id}`), true), yes);
+  expect(found.plugins.map(plugin => plugin.id)).toEqual(["shared", "local-ai"]);
+  expect(found.fromLaunch.map(plugin => plugin.id)).toEqual(["shared"]);
+  expect(asked).toEqual([`${server} shared`, `${other} local-ai`]);
+});
 
 test("a second plugin appears on next boot; a disabled plugin disappears", async () => {
   const ids = ["alpha"];

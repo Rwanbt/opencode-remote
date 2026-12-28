@@ -101,13 +101,31 @@ function savedExtensionSources(startupServer) {
   return sources;
 }
 
-export async function collectSavedExtensions(startupServer, readBody, consent, current) {
+async function savedCatalogues(startupServer, readBody, current) {
   const matching = await Promise.allSettled(Array.from(savedExtensionSources(startupServer),
     async ([server, authorization]) => ({
       server, pending: await fetchBundles(server, authorization, readBody, current),
     })));
-  return acceptBundles(matching.flatMap(result => result.status === "fulfilled" ? [result.value] : []),
-    consent, current);
+  return matching.flatMap(result => result.status === "fulfilled" ? [result.value] : []);
+}
+
+export async function collectSavedExtensions(startupServer, readBody, consent, current) {
+  return acceptBundles(await savedCatalogues(startupServer, readBody, current), consent, current);
+}
+
+// The launch server comes first; the other saved ones add the extensions it does not have,
+// such as those of the computer that runs local models.
+export async function collectAll(server, authorization, readBody, consent, current) {
+  const [launch, saved] = await Promise.allSettled([
+    fetchBundles(server, authorization, readBody, current),
+    savedCatalogues(server, readBody, current),
+  ]);
+  if (launch.status === "rejected") console.warn("Rune Remote: catalogue du serveur indisponible");
+  const own = launch.status === "fulfilled" ? launch.value : new Map();
+  const result = await acceptBundles(
+    [{server, pending: own}, ...(saved.status === "fulfilled" ? saved.value : [])], consent, current);
+  const fromLaunch = result.plugins.filter(plugin => own.get(plugin.id)?.bundle === plugin);
+  return {...result, fromLaunch};
 }
 
 const textValue = value => typeof value === "string" && value.trim() ? value : null;
@@ -268,12 +286,12 @@ export async function prepare(server, authorization, readBody, current) {
   globalThis.__runeRemotePlugins = "[]";
   globalThis.__runeRemoteAccepted = "{}";
   try {
-    const {plugins, accepted} = await collect(server, authorization, readBody, approve, current);
+    const {plugins, accepted, fromLaunch} = await collectAll(server, authorization, readBody, approve, current);
     if (!current()) return;
     globalThis.__runeRemotePlugins = JSON.stringify(plugins);
     globalThis.__runeRemoteAccepted = JSON.stringify(accepted);
     watchExtensions(server, authorization, readBody, current,
-      plugins.map(p => `${p.id}:${p.sourceHash}`).sort().join(","));
+      fromLaunch.map(p => `${p.id}:${p.sourceHash}`).sort().join(","));
   } catch {
     console.warn("Rune Remote: catalogue indisponible, démarrage sans extensions distantes");
   }
