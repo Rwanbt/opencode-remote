@@ -2846,3 +2846,19 @@ index 1d90fd9..3badfb5 100644
      let badge = if disabled {
          Some(("settings-server-disabled-badge", t!("rune.settings.servers.disabled")))
      } else if hidden {
+diff --git a/apps/desktop/src/workspace/lifecycle/launch/boot/evict.rs b/apps/desktop/src/workspace/lifecycle/launch/boot/evict.rs
+index 8697d22d9..7d14d2b2c 100644
+--- a/apps/desktop/src/workspace/lifecycle/launch/boot/evict.rs
++++ b/apps/desktop/src/workspace/lifecycle/launch/boot/evict.rs
+@@ -59,8 +59,9 @@ pub(super) fn on_live_connected(
+ /// headless reads when needed.
+ pub(super) fn finish_connect(s: &mut App, active_srv: &ServerKey, tx: &mut Tx) {
+     // `--session <id or title words>` opens a session of the app's own server at start; in a
+-    // browser, of the page's server (`?session=`, the address a session's page has).
+-    if let Some(raw) = arg("--session").filter(|_| cfg!(target_arch = "wasm32") || active_srv.is_sidecar()) {
++    // browser, of the page's server (`?session=`, the address a session's page has). Every server
++    // that connects comes through here, and only that one has the session.
++    if let Some(raw) = arg("--session").filter(|_| active_srv.is_sidecar()) {
+         let already = |id: &str| matches!(&*s.route, Route::Session { id: cur, server } if cur == id && *server == *active_srv);
+         let q = raw.to_lowercase();
+         let found = s.sessions.iter().find(|x| x.id == raw)
