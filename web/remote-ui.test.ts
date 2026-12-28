@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { approve, collect, collectAll, collectSavedExtensions } from "./remote-ui.js";
+import { approve, collect, collectAll, collectSavedExtensions, extensionChange } from "./remote-ui.js";
 
 const original = globalThis.fetch;
 const originalDocument = (globalThis as any).document;
@@ -285,4 +285,17 @@ test("HTML-special characters in manifest values render only as text", async () 
   expect(texts).toContain(hostile);
   expect(texts).toContain(`Version : 1.0.0-${hostile}`);
   expect(texts).toContain(`Description : Description ${hostile}`);
+});
+
+test("a PC that did not answer at boot is not reported as changed on its first answer", async () => {
+  (globalThis as any).localStorage = fakeStorage();
+  globalThis.fetch = (async () => new Response(null, {status: 503})) as any;
+  const failed = await collectAll(server, auth, read, yes, yes);
+  expect(failed.inventory).toBeUndefined();
+  const first = extensionChange(failed.inventory, [item("alpha")]);
+  expect(first).toEqual({baseline: `alpha:${hash}`, changed: false});
+  const same = extensionChange(first.baseline, [item("alpha")]);
+  expect(same.changed).toBe(false);
+  expect(extensionChange(same.baseline, [item("alpha"), item("beta")]).changed).toBe(true);
+  expect(extensionChange("", [item("alpha")]).changed).toBe(true);
 });
