@@ -36,6 +36,12 @@ Input shape failures are rejected by OpenCode with its standard `rpc.invalid_inp
 For automatic discovery, set the entire owner file to `mirror-trusted-desktop`.
 This exports each active, trusted Web-compatible UI plugin to authenticated clients,
 including new plugins and updates. Android asks before loading a new bundle digest.
+
+In mirror mode the `list` output also carries `trustPolicy: "owner-mirror"`. A compatible
+paired client (Rune Remote 0.1.7+) skips its per-digest consent dialog for these already
+allowlisted, hash- and bytecode-verified bundles and records the same consent digest itself,
+so plugin updates no longer require tapping through every prompt. Pinned `id:sha256` mode
+sends no policy, so clients keep asking for explicit consent.
 For a narrower selection, use explicit `id:sha256` lines instead. The plugin never writes it, and it is
 never sent over RPC. Resolution order:
 

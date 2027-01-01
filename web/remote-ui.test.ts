@@ -299,3 +299,38 @@ test("a PC that did not answer at boot is not reported as changed on its first a
   expect(extensionChange(same.baseline, [item("alpha"), item("beta")]).changed).toBe(true);
   expect(extensionChange("", [item("alpha")]).changed).toBe(true);
 });
+
+test("owner-mirror server auto-approves verified bundles without a dialog, across digest changes", async () => {
+  const doc = fakeDocument();
+  const storage = fakeStorage();
+  (globalThis as any).document = doc;
+  (globalThis as any).localStorage = storage;
+  let assetText = "one";
+  globalThis.fetch = (async (url: any) => {
+    const method = String(url).split("/").pop();
+    if (method === "list") {
+      return Response.json({
+        output: { plugins: [item("alpha")], trustPolicy: "owner-mirror" },
+      });
+    }
+    const b = bundle("alpha");
+    b.assets = [{ path: "data.json", text: assetText }];
+    return Response.json({ output: b });
+  }) as any;
+
+  const first = await collect(server, auth, read, approve, yes);
+  expect(first.plugins.map((plugin) => plugin.id)).toEqual(["alpha"]);
+  expect(doc.elements.filter((e) => e.tagName === "DIALOG")).toHaveLength(0);
+  const key = `rune.remote.consent:${JSON.stringify([server, "alpha"])}`;
+  const digest1 = storage.getItem(key);
+  expect(digest1).toMatch(/^[0-9a-f]{64}$/);
+
+  // A plugin update changes the bundle digest: mirror policy must still auto-accept, no prompt.
+  assetText = "two-changed";
+  const second = await collect(server, auth, read, approve, yes);
+  expect(second.plugins.map((plugin) => plugin.id)).toEqual(["alpha"]);
+  expect(doc.elements.filter((e) => e.tagName === "DIALOG")).toHaveLength(0);
+  const digest2 = storage.getItem(key);
+  expect(digest2).toMatch(/^[0-9a-f]{64}$/);
+  expect(digest2).not.toBe(digest1);
+});

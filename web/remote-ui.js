@@ -1,6 +1,9 @@
 const hex = /^[a-f0-9]{64}$/;
 const validId = /^[a-z][a-z0-9-]{0,63}$/;
 const limit = 32 * 1024 * 1024;
+// Paired servers whose owner explicitly mirrors every desktop-trusted plugin (list.trustPolicy).
+// Their bundles are owner-approved for remote loading once integrity verification passes.
+const ownerMirrorServers = new Set();
 const sha = async bytes => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
   b => b.toString(16).padStart(2, "0")).join("");
 
@@ -49,6 +52,8 @@ async function fetchBundles(server, authorization, readBody, current) {
   const list = await call(AbortSignal.timeout(8000), "list", {});
   if (!Array.isArray(list?.plugins)) throw new Error("Invalid inventory");
   pending.inventory = inventoryKey(list.plugins);
+  if (list.trustPolicy === "owner-mirror") ownerMirrorServers.add(server);
+  else ownerMirrorServers.delete(server);
   // Bundles run to several megabytes, which a phone does not fetch in the time an inventory takes.
   const signal = AbortSignal.timeout(30000);
   for (const item of list.plugins.slice(0, 16)) {
@@ -203,6 +208,12 @@ export function createConsentDialog(doc, {server, id, digest, name, version, des
 export async function approve(server, id, digest, current, details) {
   const key = `rune.remote.consent:${JSON.stringify([server, id])}`;
   if (localStorage.getItem(key) === digest) return true;
+  if (ownerMirrorServers.has(server)) {
+    // The paired PC owner explicitly mirrors all desktop-trusted plugins and this bundle already
+    // passed id/hash/PSBC verification: persist the same consent digest without a prompt.
+    localStorage.setItem(key, digest);
+    return true;
+  }
   const dialog = createConsentDialog(document, {
     server, id, digest,
     name: details?.name ?? id,
