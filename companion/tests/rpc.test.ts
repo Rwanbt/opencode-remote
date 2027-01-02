@@ -136,10 +136,12 @@ describe("companion RPC definition", () => {
 
   test("list output is exactly { plugins: [...] } with only relative paths", async () => {
     await expectAccepted(methods.list.output, sampleList());
+    await expectAccepted(methods.list.output, { ...sampleList(), trustPolicy: "owner-mirror" });
     const cases: Array<[unknown, string]> = [
       [null, "output must be an object"],
       [[], "output must be an object"],
-      [{ plugins: [], extra: true }, "output must contain only plugins"],
+      [{ plugins: [], extra: true }, "output must contain only plugins and an optional trustPolicy"],
+      [{ plugins: [], trustPolicy: "pinned" }, 'trustPolicy must be "owner-mirror"'],
       [{ plugins: "alpha" }, "plugins must be an array"],
       [{ plugins: [{ ...sampleList().plugins[0], dir: "/home/owner" }] }, "plugin must contain exactly the listed fields"],
       [{ plugins: [{ ...sampleList().plugins[0], entry: "/etc/passwd" }] }, "plugin entry must be a relative path"],

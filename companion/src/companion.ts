@@ -144,9 +144,12 @@ export function buildList(deps: CompanionDeps): ListOutput {
   }
   if (!readableDiscovery(discovery)) return { plugins: [] };
   const allowlist = allowlistFor(deps);
+  const trustPolicy =
+    allowlist.valid && allowlist.mirrorDesktop === true ? ("owner-mirror" as const) : undefined;
   try {
     return {
       plugins: discovery.plugins.map((plugin) => listPlugin(plugin, allowlist)),
+      ...(trustPolicy ? { trustPolicy } : {}),
     };
   } catch {
     return { plugins: [] };
