@@ -72,6 +72,8 @@ export interface ListedPlugin {
 export type ListInput = Record<string, never>;
 export interface ListOutput {
   plugins: ListedPlugin[];
+  /** Present when the PC allowlist is mirror-trusted-desktop: the owner exports every active trusted plugin. */
+  trustPolicy?: "owner-mirror";
 }
 
 export interface BundleInput {
@@ -277,8 +279,10 @@ function checkListedPlugin(value: unknown): string | null {
 
 function checkListOutput(value: unknown): string | null {
   if (!isObject(value)) return "output must be an object";
-  if (!hasOnlyKeys(value, ["plugins"])) return "output must contain only plugins";
+  if (!hasOnlyKeys(value, ["plugins", "trustPolicy"])) return "output must contain only plugins and an optional trustPolicy";
   if (!Array.isArray(value.plugins)) return "plugins must be an array";
+  if (value.trustPolicy !== undefined && value.trustPolicy !== "owner-mirror")
+    return 'trustPolicy must be "owner-mirror"';
   for (const plugin of value.plugins) {
     const issue = checkListedPlugin(plugin);
     if (issue) return issue;
