@@ -2,7 +2,7 @@ const hex = /^[a-f0-9]{64}$/;
 const validId = /^[a-z][a-z0-9-]{0,63}$/;
 const limit = 32 * 1024 * 1024;
 // Paired servers whose owner explicitly mirrors every desktop-trusted plugin (list.trustPolicy).
-// Their bundles are owner-approved for remote loading once integrity verification passes.
+// The phone still asks once per such PC: a server's own declaration is not the user's consent.
 const ownerMirrorServers = new Set();
 const sha = async bytes => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
   b => b.toString(16).padStart(2, "0")).join("");
@@ -205,15 +205,69 @@ export function createConsentDialog(doc, {server, id, digest, name, version, des
   return dialog;
 }
 
+export function createTrustDialog(doc, server) {
+  const dialog = doc.createElement("dialog");
+  dialog.id = "extension";
+  dialog.className = "box";
+  dialog.setAttribute("aria-labelledby", "extension-title");
+  const form = doc.createElement("form");
+  form.setAttribute("method", "dialog");
+  form.setAttribute("tabindex", "-1");
+  form.setAttribute("autofocus", "");
+  const title = doc.createElement("h2");
+  title.id = "extension-title";
+  title.textContent = "Faire confiance aux extensions de ce PC ?";
+  const address = doc.createElement("p");
+  address.textContent = `Serveur : ${server}`;
+  const warning = doc.createElement("p");
+  warning.className = "extension-warning";
+  warning.textContent = "Toutes les extensions de ce PC, et leurs futures mises à jour, seront chargées sans autre question, avec accès à vos sessions, fichiers, terminal, réseau, audio et aux secrets exposés par Rune. N'acceptez que pour votre propre PC.";
+  const actions = doc.createElement("div");
+  actions.className = "actions";
+  const each = doc.createElement("button");
+  each.className = "quiet";
+  each.value = "cancel";
+  each.textContent = "Une par une";
+  const all = doc.createElement("button");
+  all.value = "allow";
+  all.textContent = "Tout accepter";
+  actions.append(each, all);
+  form.append(title, address, warning, actions);
+  dialog.append(form);
+  return dialog;
+}
+
+// The button's value, or "" when the dialog is dismissed without choosing.
+async function answer(dialog) {
+  document.body.append(dialog);
+  try {
+    const closed = new Promise(resolve => dialog.addEventListener("close", resolve, {once:true}));
+    dialog.showModal();
+    await closed;
+    return dialog.returnValue;
+  } finally {
+    dialog.remove();
+  }
+}
+
+async function trustsPc(server, current) {
+  const key = `rune.remote.trust:${server}`;
+  const saved = localStorage.getItem(key);
+  if (saved) return saved === "all";
+  const choice = await answer(createTrustDialog(document, server));
+  if (!choice || !current()) return false;
+  localStorage.setItem(key, choice === "allow" ? "all" : "each");
+  return choice === "allow";
+}
+
 export async function approve(server, id, digest, current, details) {
   const key = `rune.remote.consent:${JSON.stringify([server, id])}`;
   if (localStorage.getItem(key) === digest) return true;
-  if (ownerMirrorServers.has(server)) {
-    // The paired PC owner explicitly mirrors all desktop-trusted plugins and this bundle already
-    // passed id/hash/PSBC verification: persist the same consent digest without a prompt.
+  if (ownerMirrorServers.has(server) && await trustsPc(server, current)) {
     localStorage.setItem(key, digest);
     return true;
   }
+  if (!current()) return false;
   const dialog = createConsentDialog(document, {
     server, id, digest,
     name: details?.name ?? id,
@@ -221,15 +275,7 @@ export async function approve(server, id, digest, current, details) {
     description: details?.description,
     contract: details?.contract,
   });
-  document.body.append(dialog);
-  try {
-    const closed = new Promise(resolve => dialog.addEventListener("close", resolve, {once:true}));
-    dialog.showModal();
-    await closed;
-    if (dialog.returnValue !== "allow" || !current()) return false;
-  } finally {
-    dialog.remove();
-  }
+  if (await answer(dialog) !== "allow" || !current()) return false;
   localStorage.setItem(key, digest);
   return true;
 }

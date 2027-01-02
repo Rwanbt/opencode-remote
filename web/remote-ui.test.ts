@@ -300,37 +300,47 @@ test("a PC that did not answer at boot is not reported as changed on its first a
   expect(extensionChange("", [item("alpha")]).changed).toBe(true);
 });
 
-test("owner-mirror server auto-approves verified bundles without a dialog, across digest changes", async () => {
-  const doc = fakeDocument();
-  const storage = fakeStorage();
-  (globalThis as any).document = doc;
-  (globalThis as any).localStorage = storage;
-  let assetText = "one";
-  globalThis.fetch = (async (url: any) => {
-    const method = String(url).split("/").pop();
-    if (method === "list") {
-      return Response.json({
-        output: { plugins: [item("alpha")], trustPolicy: "owner-mirror" },
-      });
-    }
-    const b = bundle("alpha");
-    b.assets = [{ path: "data.json", text: assetText }];
-    return Response.json({ output: b });
+function mirrorOf(ids: string[]) {
+  const state = {asset: "one"};
+  globalThis.fetch = (async (url: any, init: any) => {
+    if (String(url).endsWith("/list")) return Response.json({output: {plugins: ids.map(item), trustPolicy: "owner-mirror"}});
+    const {id} = JSON.parse(init.body).input;
+    return Response.json({output: {...bundle(id), assets: [{path: "data.json", text: state.asset}]}});
   }) as any;
+  return state;
+}
 
+const dialogs = (doc: ReturnType<typeof fakeDocument>) => doc.elements.filter(e => e.tagName === "DIALOG").length;
+
+test("a mirroring PC is trusted by one question, then its updates load without another", async () => {
+  const doc = fakeDocument("allow");
+  (globalThis as any).document = doc;
+  (globalThis as any).localStorage = fakeStorage();
+  const state = mirrorOf(["alpha", "beta"]);
   const first = await collect(server, auth, read, approve, yes);
-  expect(first.plugins.map((plugin) => plugin.id)).toEqual(["alpha"]);
-  expect(doc.elements.filter((e) => e.tagName === "DIALOG")).toHaveLength(0);
-  const key = `rune.remote.consent:${JSON.stringify([server, "alpha"])}`;
-  const digest1 = storage.getItem(key);
-  expect(digest1).toMatch(/^[0-9a-f]{64}$/);
+  expect(first.plugins.map(plugin => plugin.id)).toEqual(["alpha", "beta"]);
+  expect(dialogs(doc)).toBe(1);
+  expect(localStorage.getItem(`rune.remote.trust:${server}`)).toBe("all");
+  state.asset = "two";
+  expect((await collect(server, auth, read, approve, yes)).plugins).toHaveLength(2);
+  expect(dialogs(doc)).toBe(1);
+});
 
-  // A plugin update changes the bundle digest: mirror policy must still auto-accept, no prompt.
-  assetText = "two-changed";
-  const second = await collect(server, auth, read, approve, yes);
-  expect(second.plugins.map((plugin) => plugin.id)).toEqual(["alpha"]);
-  expect(doc.elements.filter((e) => e.tagName === "DIALOG")).toHaveLength(0);
-  const digest2 = storage.getItem(key);
-  expect(digest2).toMatch(/^[0-9a-f]{64}$/);
-  expect(digest2).not.toBe(digest1);
+test("declining to trust a mirroring PC keeps the question for each extension", async () => {
+  const doc = fakeDocument("cancel");
+  (globalThis as any).document = doc;
+  (globalThis as any).localStorage = fakeStorage();
+  mirrorOf(["alpha", "beta"]);
+  expect((await collect(server, auth, read, approve, yes)).plugins).toEqual([]);
+  expect(dialogs(doc)).toBe(3);
+  expect(localStorage.getItem(`rune.remote.trust:${server}`)).toBe("each");
+});
+
+test("dismissing the trust question records nothing", async () => {
+  const doc = fakeDocument("");
+  (globalThis as any).document = doc;
+  (globalThis as any).localStorage = fakeStorage();
+  mirrorOf(["alpha"]);
+  expect((await collect(server, auth, read, approve, yes)).plugins).toEqual([]);
+  expect(localStorage.getItem(`rune.remote.trust:${server}`)).toBeNull();
 });
