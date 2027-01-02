@@ -158,6 +158,7 @@ describe("list RPC", () => {
     });
     expect(result.plugins[1].allowlisted).toBe(true);
     expect(result.plugins[2].allowlisted).toBe(false);
+    expect(result.trustPolicy).toBeUndefined();
 
     const json = JSON.stringify(result);
     expect(json).not.toContain(SENSITIVE);
@@ -470,8 +471,10 @@ test("owner mirror policy follows trusted additions and rejects stale client has
   const plugins: ExternalRuneUiPlugin[] = [];
   const deps = depsFor({plugins, allowlistPath:path});
   expect(buildList(deps).plugins).toHaveLength(0);
+  expect(buildList(deps).trustPolicy).toBe("owner-mirror");
   plugins.push(fakePlugin());
   expect(buildList(deps).plugins[0].allowlisted).toBe(true);
+  expect(buildList(deps).trustPolicy).toBe("owner-mirror");
   expect(buildBundle({id:"alpha",sourceHash:A},deps).ok).toBe(true);
   plugins[0] = fakePlugin({hash:B});
   expect(buildBundle({id:"alpha",sourceHash:A},deps).ok).toBe(false);
